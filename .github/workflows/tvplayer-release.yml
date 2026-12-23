@@ -21,7 +21,83 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      promote: ${{ steps.check.outputs.promote }}
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine build or promote
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '\r\n ' < tvplayer/VERSION)"
+          TAG="tv-v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" != "pull_request" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            if rel_json="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,assets 2>/dev/null)"; then
+              if jq -e '
+                .isPrerelease and (.isDraft | not) and
+                (.assets | map(.name) | (index("TVLab-TV.apk") != null and index("TVLab-TV.apk.sha256") != null))
+              ' <<< "$rel_json" >/dev/null; then
+                if git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null 2>&1 && \
+                   git diff --quiet "refs/tags/${TAG}" HEAD -- tvplayer; then
+                  echo "promote=true" >> "$GITHUB_OUTPUT"
+                  echo "Found verified pre-release ${TAG} with zero tvplayer diff; promoting without rebuild."
+                  exit 0
+                fi
+              fi
+            fi
+          fi
+          echo "promote=false" >> "$GITHUB_OUTPUT"
+
+  promote:
+    needs: plan
+    if: needs.plan.outputs.promote == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Promote TV pre-release to stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git tag -f "$TAG" HEAD
+          git push origin "refs/tags/${TAG}" --force
+
+          previous="$(git describe --first-parent --tags --match 'tv-v[0-9]*' --exclude "$TAG" --abbrev=0 HEAD^ 2>/dev/null || true)"
+          range="HEAD"
+          if [[ -n "$previous" ]]; then
+            range="${previous}..HEAD"
+          fi
+
+          notes="$RUNNER_TEMP/tv-promote-notes.md"
+          {
+            printf '## TVLab TV %s\n\n' "$VERSION"
+            git log --no-merges --format='- %s (%h)' "$range" -- tvplayer/
+          } > "$notes"
+
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --prerelease=false \
+            --title "TVLab TV v${VERSION}" --notes-file "$notes"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.promote != 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -54,8 +130,8 @@ jobs:
           retention-days: 7
 
   release:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
-    needs: build
+    needs: [plan, build]
+    if: needs.plan.outputs.promote != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -101,7 +177,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BEFORE_SHA: ${{ github.event.before }}
         run: |
-          version="$(tr -d '\r\n' < tvplayer/VERSION)"
+          version="$(tr -d '\r\n ' < tvplayer/VERSION)"
           stable="tv-v$version"
           preview="$stable-build.$GITHUB_RUN_NUMBER"
           assets=(TVLab-TV.apk TVLab-TV.apk.sha256)
@@ -129,25 +205,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(tr -d '\r\n' < tvplayer/VERSION)"
+          version="$(tr -d '\r\n ' < tvplayer/VERSION)"
           short_sha="$(git rev-parse --short HEAD)"
-          tag="tv-dev-latest"
-          title="TVLab TV Dev Pre-release (${version} @ ${short_sha})"
+
+          tag="tv-v${version}"
+          title="TVLab TV v${version} (Pre-release @ ${short_sha})"
+          if existing="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft 2>/dev/null)"; then
+            if jq -e '(.isPrerelease | not) and (.isDraft | not)' <<< "$existing" >/dev/null; then
+              tag="tv-dev-latest"
+              title="TVLab TV Dev Pre-release (${version} @ ${short_sha})"
+            fi
+          fi
+
           notes="$RUNNER_TEMP/tv-dev-notes.md"
           {
-            echo "来自 \`dev\` 分支（\`${short_sha}\`）的电视端自动预发布测试包。"
+            echo "来自 \`dev\` 分支（\`${short_sha}\`）的电视端预发布测试包，真机验证通过后合入 \`main\` 将直接转正，无需二次编译。"
             echo ""
             git log -n 10 --no-merges --format='- %s (`%h`)' -- tvplayer/ .github/workflows/tvplayer-release.yml
           } > "$notes"
+
           git tag -f "$tag" HEAD
           git push origin "refs/tags/${tag}" --force
-          if gh release view "$tag" >/dev/null 2>&1; then
-            for asset in $(gh release view "$tag" --json assets --jq '.assets[].name'); do
-              gh release delete-asset "$tag" "$asset" -y || true
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            for asset in $(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
+              gh release delete-asset "$tag" "$asset" --repo "$GITHUB_REPOSITORY" -y || true
             done
-            gh release edit "$tag" --title "$title" --notes-file "$notes" --prerelease
-            gh release upload "$tag" TVLab-TV.apk TVLab-TV.apk.sha256 --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$notes" --prerelease
+            gh release upload "$tag" TVLab-TV.apk TVLab-TV.apk.sha256 --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" TVLab-TV.apk TVLab-TV.apk.sha256 \
-              --title "$title" --notes-file "$notes" --prerelease
+            gh release create "$tag" TVLab-TV.apk TVLab-TV.apk.sha256 --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$notes" --prerelease
           fi

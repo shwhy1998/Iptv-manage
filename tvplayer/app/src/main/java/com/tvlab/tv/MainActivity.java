@@ -531,8 +531,8 @@ public final class MainActivity extends Activity {
                 refreshFailed = isFailed;
                 if (playlist == null) {
                     showStatus(isFailed ? "无法连接 TVLab 管理台，按菜单键检查设置" : "");
-                } else if (isFailed) {
-                    showStatus("");
+                } else {
+                    clearSyncStatus();
                 }
                 if (reportRefresh) {
                     reportRefresh = false;
@@ -779,6 +779,7 @@ public final class MainActivity extends Activity {
                     lastRefreshFinished = SystemClock.elapsedRealtime();
                     refreshFailed = failed;
                     if (playlist == null) showStatus("直播源读取失败");
+                    else clearSyncStatus();
                     if (reportRefresh) {
                         if (!refreshList || !refreshGuide) refreshLegacyM3U(true, true, false);
                         else {
@@ -952,6 +953,20 @@ public final class MainActivity extends Activity {
         } else {
             statusPill.setText(msg);
             statusPill.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void clearSyncStatus() {
+        if (statusPill.getVisibility() != View.VISIBLE) return;
+        CharSequence text = statusPill.getText();
+        if (text == null) {
+            showStatus("");
+            return;
+        }
+        String s = text.toString();
+        if (s.startsWith("正在从 TVLab 同步") || s.startsWith("正在连接 TVLab")
+            || s.startsWith("正在刷新直播源") || s.startsWith("正在加载直播源")) {
+            showStatus("");
         }
     }
 
