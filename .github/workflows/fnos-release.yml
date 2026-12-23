@@ -2,6 +2,20 @@ name: Build and release fnOS FPK
 
 on:
   push:
+    branches: [dev, main]
+    paths:
+      - VERSION
+      - go.mod
+      - assets.go
+      - 'cmd/**'
+      - 'internal/**'
+      - 'public/**'
+      - 'logo/**'
+      - 'fnos/**'
+      - '!fnos/README.md'
+      - '.github/workflows/fnos-release.yml'
+      - '.gitattributes'
+  pull_request:
     branches: [main]
     paths:
       - VERSION
@@ -20,9 +34,12 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: fnos-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build-and-release:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +75,36 @@ jobs:
           bash -n fnos/main fnos/install_callback fnos/config_callback
           node fnos/build.mjs "$VERSION"
           bash fnos/check-package.sh "$VERSION"
-      - name: Publish release
+      - name: Publish stable release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash fnos/publish.sh
+      - name: Publish dev pre-release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="dev-latest"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          TITLE="TVLab fnOS Dev Pre-release (${VERSION} @ ${SHORT_SHA})"
+          PKG="dist/TVLab-${VERSION}-fnOS.fpk"
+          SUM="${PKG}.sha256"
+          NOTES="$RUNNER_TEMP/dev-notes.md"
+          {
+            echo "来自 \`dev\` 分支（\`${SHORT_SHA}\`）的飞牛 fnOS 自动预发布测试包。"
+            echo ""
+            git log -n 10 --no-merges --format='- %s (`%h`)'
+          } > "$NOTES"
+          git tag -f "$TAG" HEAD
+          git push origin "refs/tags/${TAG}" --force
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
+              gh release delete-asset "$TAG" "$asset" -y || true
+            done
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES" --prerelease
+            gh release upload "$TAG" "$PKG" "$SUM" --clobber
+          else
+            gh release create "$TAG" "$PKG" "$SUM" --title "$TITLE" --notes-file "$NOTES" --prerelease
+          fi

@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.1 (2026-12-23)
+
+### 修复
+- **TVLab TV 客户端**：修复 `AndroidManifest.xml` 中 `android.intent.action.MAIN` 拼写错误导致小米电视等设备桌面不显示应用图标的问题。
+- **TVLab Server 管理台**：修复从 GitHub Releases 拉取电视端 APK 时未跳过 `Prerelease` 预发布版本的问题。
+
 ## v1.0.0 (2026-12-23)
 
 ### 新增
