@@ -1,0 +1,14 @@
+appname=tvlab
+version=1.0.0
+display_name=TVLab
+desc=IPTV 频道管理、转发网关对接、EPG 节目单与 TVLab TV 客户端控制中枢。
+platform=all
+source=thirdparty
+maintainer=shwhy1998
+maintainer_url=https://github.com/shwhy1998/tvlab
+desktop_uidir=ui
+desktop_applaunchname=tvlab.main
+ctl_stop=true
+service_port=8787
+checkport=false
+os_min_version=1.1.3100

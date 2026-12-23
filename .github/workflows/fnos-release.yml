@@ -1,0 +1,64 @@
+name: Build and release fnOS FPK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - VERSION
+      - go.mod
+      - assets.go
+      - 'cmd/**'
+      - 'internal/**'
+      - 'public/**'
+      - 'logo/**'
+      - 'fnos/**'
+      - '!fnos/README.md'
+      - '.github/workflows/fnos-release.yml'
+      - '.gitattributes'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Set release version
+        run: echo "VERSION=$(tr -d '\r\n ' < VERSION)" >> "$GITHUB_ENV"
+      - name: Run Go unit and integration tests
+        run: go test -v ./...
+      - name: Cross-compile Linux x86_64 and aarch64 binaries
+        run: |
+          mkdir -p target/fnos
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.AppVersion=$VERSION" -o target/fnos/tvlab-server-x86_64 ./cmd/tvlab-server
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.AppVersion=$VERSION" -o target/fnos/tvlab-server-aarch64 ./cmd/tvlab-server
+      - name: Verify fnOS startup and gateway
+        run: bash fnos/smoke-test.sh
+      - name: Download fnpack
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://static2.fnnas.com/fnpack/fnpack-1.2.3-linux-amd64 -o "$RUNNER_TEMP/fnpack"
+          echo "54b97fa7b70968c4d05c79840f5daeff508957d0bb2062fdb0376d00d9615c93  $RUNNER_TEMP/fnpack" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/fnpack"
+          echo "FNPACK=$RUNNER_TEMP/fnpack" >> "$GITHUB_ENV"
+      - name: Build and inspect package
+        run: |
+          node --check public/app.js
+          bash -n fnos/main fnos/install_callback fnos/config_callback
+          node fnos/build.mjs "$VERSION"
+          bash fnos/check-package.sh "$VERSION"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash fnos/publish.sh

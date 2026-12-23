@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "tvlab.main": {
+      "title": "TVLab",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "gatewayPrefix": "/app/tvlab",
+      "gatewaySocket": "app.sock",
+      "url": "/app/tvlab/",
+      "allUsers": false
+    }
+  }
+}

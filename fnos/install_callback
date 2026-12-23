@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+
+etc="${TRIM_PKGETC:?}"
+port="${wizard_port:-${TRIM_SERVICE_PORT:-8787}}"
+
+if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port < 1 || port > 65535 )); then
+    echo "无效的端口号：$port（需在 1-65535 之间）" >&2
+    exit 1
+fi
+
+mkdir -p "$etc"
+tmp="$etc/.port.env.tmp.$$"
+printf 'PORT=%s\n' "$port" > "$tmp"
+chmod 600 "$tmp"
+mv -f -- "$tmp" "$etc/port.env"

@@ -1,0 +1,120 @@
+name: TVLab TV Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tvplayer/**'
+      - '.github/workflows/tvplayer-release.yml'
+  pull_request:
+    paths:
+      - 'tvplayer/**'
+      - '.github/workflows/tvplayer-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tvplayer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Run unit tests and build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease -PciVersionCode="$GITHUB_RUN_NUMBER"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tvlab-tv-unsigned-apk
+          path: tvplayer/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tvlab-tv-unsigned-apk
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Sign and verify APK
+        env:
+          APK_KEYSTORE: ${{ secrets.APK_KEYSTORE }}
+          APK_KEYSTORE_PASSWORD: ${{ secrets.APK_KEYSTORE_PASSWORD }}
+        run: |
+          sdkmanager 'build-tools;36.0.0'
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          if [ -n "$APK_KEYSTORE" ] && [ -n "$APK_KEYSTORE_PASSWORD" ]; then
+            key="$RUNNER_TEMP/tvlab-tv.p12"
+            trap 'rm -f "$key"' EXIT
+            printf '%s' "$APK_KEYSTORE" | base64 --decode > "$key"
+            "$signer" sign --ks "$key" --ks-type PKCS12 --ks-key-alias tvlab-tv \
+              --ks-pass env:APK_KEYSTORE_PASSWORD --out TVLab-TV.apk app-release-unsigned.apk
+          else
+            echo "::notice::未配置 APK_KEYSTORE，使用临时自签名证书打包 TVLab-TV.apk"
+            key="$RUNNER_TEMP/dev-release.jks"
+            trap 'rm -f "$key"' EXIT
+            keytool -genkeypair -v -keystore "$key" -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -alias tvlab-dev -storepass tvlabtv -keypass tvlabtv \
+              -dname "CN=TVLab TV, O=TVLab, C=CN"
+            "$signer" sign --ks "$key" --ks-type PKCS12 --ks-key-alias tvlab-dev \
+              --ks-pass pass:tvlabtv --out TVLab-TV.apk app-release-unsigned.apk
+          fi
+          "$signer" verify --print-certs TVLab-TV.apk
+          sha256sum TVLab-TV.apk > TVLab-TV.apk.sha256
+      - name: Publish TVLab TV Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          version="$(tr -d '\r\n' < tvplayer/VERSION)"
+          stable="tv-v$version"
+          preview="$stable-build.$GITHUB_RUN_NUMBER"
+          assets=(TVLab-TV.apk TVLab-TV.apk.sha256)
+          {
+            printf '## TVLab TV %s\n\n' "$version"
+            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+              git log --format='- %s (%h)' "$BEFORE_SHA..$GITHUB_SHA" -- tvplayer/
+            else
+              git log -1 --format='- %s (%h)' "$GITHUB_SHA"
+            fi
+          } > "$RUNNER_TEMP/release-notes.md"
+          if ! gh release view "$stable" --json tagName >/dev/null 2>&1; then
+            gh release create "$stable" "${assets[@]}" --target "$GITHUB_SHA" \
+              --title "TVLab TV v$version" --notes-file "$RUNNER_TEMP/release-notes.md"
+            exit 0
+          fi
+          if gh release view "$preview" --json tagName >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create "$preview" "${assets[@]}" --target "$GITHUB_SHA" --prerelease \
+            --title "TVLab TV v$version (build $GITHUB_RUN_NUMBER)" --notes-file "$RUNNER_TEMP/release-notes.md"

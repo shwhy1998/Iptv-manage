@@ -1,0 +1,34 @@
+plugins {
+    id 'com.android.application' version '9.0.1'
+}
+android {
+    namespace 'com.tvlab.tv'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.tvlab.tv'
+        minSdk 23
+        targetSdk 34
+        versionCode providers.gradleProperty('ciVersionCode').map { it.toInteger() }.getOrElse(100)
+        versionName rootProject.file('VERSION').text.trim()
+        def devAbi = providers.gradleProperty('devAbi').orNull
+        ndk {
+            if (devAbi) {
+                abiFilters devAbi
+            } else {
+                abiFilters 'armeabi-v7a', 'arm64-v8a'
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.9.4'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.9.4'
+    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

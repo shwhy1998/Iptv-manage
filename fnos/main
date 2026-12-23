@@ -1,0 +1,86 @@
+#!/bin/bash
+
+case "$(uname -m)" in
+    x86_64) server="$TRIM_APPDEST/tvlab-server-x86_64" ;;
+    aarch64) server="$TRIM_APPDEST/tvlab-server-aarch64" ;;
+    *) server="" ;;
+esac
+var="${TRIM_PKGVAR:?}"
+etc="${TRIM_PKGETC:-$var/etc}"
+pidfile="$var/app.pid"
+port="${TRIM_SERVICE_PORT:-8787}"
+if [ -r "$etc/port.env" ]; then
+    saved_port="$(awk -F= '$1=="PORT"{print $2; exit}' "$etc/port.env" | tr -d '\r\n ')"
+    if [[ "$saved_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( saved_port >= 1 && saved_port <= 65535 )); then
+        port="$saved_port"
+    fi
+fi
+socket="${TRIM_APPDEST}/app.sock"
+share=${TRIM_DATA_SHARE_PATHS:-}
+data=${share%%:*}
+if [ -z "$data" ] && [ -d /var/apps/tvlab/shares/data ]; then
+    data=/var/apps/tvlab/shares/data
+fi
+data=${data:-$var/data}
+
+running() {
+    [ -r "$pidfile" ] || return 1
+    read -r pid < "$pidfile"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ -r "/proc/$pid/cmdline" ] &&
+        grep -Fxq -e "$server" -- < <(tr '\0' '\n' < "/proc/$pid/cmdline")
+}
+
+fail() {
+    echo "$*" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$*" > "$TRIM_TEMP_LOGFILE"
+    fi
+    exit 1
+}
+
+case "${1:-}" in
+    start)
+        running && exit 0
+        [ -x "$server" ] || fail "此安装包缺少当前架构的 TVLab 可执行文件"
+        mkdir -p "$data" || fail "Cannot create the TVLab data directory"
+        if [ "$data" != "$var/data" ] && [ ! -e "$data/settings.json" ] && [ -f "$var/data/settings.json" ]; then
+            for cache in epg logos apk; do
+                if [ -d "$var/data/$cache" ]; then
+                    cp -Rn -- "$var/data/$cache" "$data/" || fail "Cannot migrate TVLab cache: $cache"
+                fi
+            done
+            cp -- "$var/data/settings.json" "$data/.settings-migration.tmp" &&
+                mv -n -- "$data/.settings-migration.tmp" "$data/settings.json" || fail "Cannot migrate TVLab settings"
+        fi
+        if [ -S "$socket" ]; then rm -f -- "$socket" || fail "Cannot remove stale gateway socket"; fi
+        PORT="$port" DATA_DIR="$data" FNOS_SOCKET="$socket" nohup "$server" > "$var/app.log" 2>&1 < /dev/null &
+        pid=$!
+        printf '%s\n' "$pid" > "$pidfile"
+        for ((attempt=0; attempt<10; attempt++)); do
+            sleep 1
+            running || fail "TVLab failed to start. See $var/app.log"
+            if [ -S "$socket" ] && PORT="$port" "$server" --healthcheck; then
+                exit 0
+            fi
+        done
+        kill -TERM "$pid"
+        fail "TVLab did not become ready on port $port. See $var/app.log"
+        ;;
+    stop)
+        if running; then
+            kill -TERM "$pid" || fail "Unable to stop TVLab"
+            for ((attempt=0; attempt<10; attempt++)); do
+                running || break
+                sleep 1
+            done
+            if running; then kill -KILL "$pid" || fail "Unable to stop TVLab"; fi
+        fi
+        rm -f -- "$pidfile"
+        if [ -S "$socket" ]; then rm -f -- "$socket"; fi
+        ;;
+    status)
+        running && exit 0
+        exit 3
+        ;;
+    *) exit 1 ;;
+esac
