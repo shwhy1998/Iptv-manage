@@ -194,3 +194,42 @@ func TestGatewayAndClientAPIIsolation(t *testing.T) {
 		t.Fatalf("expected successful pairing, got %d %s", pairRec.Code, pairRec.Body.String())
 	}
 }
+
+func TestSelectStableReleaseAPKSkipsDraftAndPrerelease(t *testing.T) {
+	releases := []githubRelease{
+		{
+			TagName:    "tv-dev-latest",
+			Prerelease: true,
+			Assets: []githubReleaseAsset{
+				{Name: "TVLab-TV.apk", BrowserDownloadURL: "https://example.invalid/dev.apk"},
+			},
+		},
+		{
+			TagName: "tv-v1.0.2",
+			Draft:   true,
+			Assets: []githubReleaseAsset{
+				{Name: "TVLab-TV.apk", BrowserDownloadURL: "https://example.invalid/draft.apk"},
+			},
+		},
+		{
+			TagName: "v1.0.1",
+			Assets: []githubReleaseAsset{
+				{Name: "TVLab-1.0.1-fnOS.fpk", BrowserDownloadURL: "https://example.invalid/app.fpk"},
+			},
+		},
+		{
+			TagName: "tv-v1.0.1",
+			Assets: []githubReleaseAsset{
+				{Name: "TVLab-TV.apk", BrowserDownloadURL: "https://example.invalid/stable.apk"},
+			},
+		},
+	}
+
+	tag, name, url := selectStableReleaseAPK(releases)
+	if tag != "tv-v1.0.1" || name != "TVLab-TV.apk" || url != "https://example.invalid/stable.apk" {
+		t.Fatalf("unexpected selected release: tag=%q name=%q url=%q", tag, name, url)
+	}
+	if ver := normalizeReleaseVersion(tag, name); ver != "1.0.1" {
+		t.Fatalf("expected normalized version 1.0.1, got %q", ver)
+	}
+}

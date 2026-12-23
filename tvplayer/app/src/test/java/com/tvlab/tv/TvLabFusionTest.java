@@ -93,4 +93,20 @@ public class TvLabFusionTest {
         assertEquals(10000L, p2.effectiveOsdTimeoutMs());
         assertEquals("on", p2.showClock);
     }
+
+    @Test
+    public void manifestDeclaresValidStandardAndLeanbackLaunchers() throws Exception {
+        java.io.File manifest = new java.io.File("src/main/AndroidManifest.xml");
+        assertTrue("AndroidManifest.xml should exist", manifest.isFile());
+        String xml = new String(java.nio.file.Files.readAllBytes(manifest.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse("Manifest must not typo action as category.MAIN", xml.contains("android.intent.category.MAIN"));
+        assertTrue("Manifest must declare standard LAUNCHER with action.MAIN",
+            xml.replaceAll("\\s+", " ").contains(
+                "<action android:name=\"android.intent.action.MAIN\"/> <category android:name=\"android.intent.category.LAUNCHER\"/>"
+            ));
+        assertTrue("Manifest must declare LEANBACK_LAUNCHER with action.MAIN",
+            xml.replaceAll("\\s+", " ").contains(
+                "<action android:name=\"android.intent.action.MAIN\"/> <category android:name=\"android.intent.category.LEANBACK_LAUNCHER\"/>"
+            ));
+    }
 }

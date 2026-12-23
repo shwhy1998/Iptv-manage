@@ -59,6 +59,47 @@ type ClientSession struct {
 	lastSeen    time.Time
 }
 
+type githubReleaseAsset struct {
+	Name               string `json:"name"`
+	Size               int64  `json:"size"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+type githubRelease struct {
+	TagName    string               `json:"tag_name"`
+	Draft      bool                 `json:"draft"`
+	Prerelease bool                 `json:"prerelease"`
+	Assets     []githubReleaseAsset `json:"assets"`
+}
+
+func selectStableReleaseAPK(releases []githubRelease) (tag, name, url string) {
+	for _, rel := range releases {
+		if rel.Draft || rel.Prerelease {
+			continue
+		}
+		for _, asset := range rel.Assets {
+			if strings.HasSuffix(strings.ToLower(asset.Name), ".apk") && asset.BrowserDownloadURL != "" {
+				return rel.TagName, asset.Name, asset.BrowserDownloadURL
+			}
+		}
+	}
+	return "", "", ""
+}
+
+func normalizeReleaseVersion(tag, filename string) string {
+	ver := strings.TrimSpace(tag)
+	for _, prefix := range []string{"tvlab-tv-v", "tv-v", "v"} {
+		if strings.HasPrefix(ver, prefix) {
+			ver = strings.TrimPrefix(ver, prefix)
+			break
+		}
+	}
+	if ver == "" {
+		ver = extractVersionFromFilename(filename)
+	}
+	return ver
+}
+
 type ProbeResult struct {
 	ChannelID string `json:"channelId"`
 	OK        bool   `json:"ok"`
@@ -252,37 +293,13 @@ func (a *App) handlePullRepoAPK(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var releases []struct {
-		TagName string `json:"tag_name"`
-		Draft   bool   `json:"draft"`
-		Assets  []struct {
-			Name               string `json:"name"`
-			Size               int64  `json:"size"`
-			BrowserDownloadURL string `json:"browser_download_url"`
-		} `json:"assets"`
-	}
+	var releases []githubRelease
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&releases); err != nil {
 		writeError(w, http.StatusBadGateway, "解析 GitHub Release 数据失败")
 		return
 	}
 
-	var foundTag, foundName, foundURL string
-	for _, rel := range releases {
-		if rel.Draft {
-			continue
-		}
-		for _, asset := range rel.Assets {
-			if strings.HasSuffix(strings.ToLower(asset.Name), ".apk") && asset.BrowserDownloadURL != "" {
-				foundTag = rel.TagName
-				foundName = asset.Name
-				foundURL = asset.BrowserDownloadURL
-				break
-			}
-		}
-		if foundURL != "" {
-			break
-		}
-	}
+	foundTag, foundName, foundURL := selectStableReleaseAPK(releases)
 	if foundURL == "" {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("仓库 %s 暂未发布包含 .apk 的正式版本（等待二期发布后即可一键拉取）", repo))
 		return
@@ -310,9 +327,9 @@ func (a *App) handlePullRepoAPK(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ver := strings.TrimPrefix(strings.TrimPrefix(foundTag, "tvlab-tv-v"), "v")
+	ver := normalizeReleaseVersion(foundTag, foundName)
 	if ver == "" {
-		ver = extractVersionFromFilename(foundName)
+		ver = "1.0.0"
 	}
 	if ver == "" {
 		ver = a.version
