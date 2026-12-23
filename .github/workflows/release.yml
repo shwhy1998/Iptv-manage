@@ -71,8 +71,7 @@ jobs:
             if rel_json="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,assets 2>/dev/null)"; then
               has_all_assets="$(jq -r --arg fpk "$FPK" '
                 (.assets | map(.name) |
-                  (index($fpk) != null and index($fpk + ".sha256") != null and
-                   index("TVLab-TV.apk") != null and index("TVLab-TV.apk.sha256") != null))
+                  (index($fpk) != null and index("TVLab-TV.apk") != null and index("checksums.txt") != null))
               ' <<< "$rel_json")"
               if [[ "$has_all_assets" == "true" ]] && \
                  git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null 2>&1 && \
@@ -271,10 +270,10 @@ jobs:
         run: |
           set -euo pipefail
           FPK="release-assets/TVLab-${VERSION}-fnOS.fpk"
-          FPK_SUM="${FPK}.sha256"
           APK="release-assets/TVLab-TV.apk"
-          APK_SUM="${APK}.sha256"
-          ASSETS=("$FPK" "$FPK_SUM" "$APK" "$APK_SUM")
+          SUMS="release-assets/checksums.txt"
+          (cd release-assets && sha256sum "TVLab-${VERSION}-fnOS.fpk" "TVLab-TV.apk" > checksums.txt)
+          ASSETS=("$FPK" "$APK" "$SUMS")
 
           notes="$RUNNER_TEMP/release-notes.md"
           extracted=""
