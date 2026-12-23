@@ -110,24 +110,29 @@ jobs:
           git tag -f "$TAG" HEAD
           git push origin "refs/tags/${TAG}" --force
 
-          previous="$(git describe --first-parent --tags --match 'v[0-9]*' --exclude "$TAG" --abbrev=0 HEAD^ 2>/dev/null || true)"
-          range="HEAD"
-          if [[ -n "$previous" ]]; then
-            range="${previous}..HEAD"
-          fi
-
           notes="$RUNNER_TEMP/promote-notes.md"
-          {
-            printf '## 本版改动\n\n'
-            git log --no-merges --format='- %s (%h)' "$range" -- . ':(exclude)logo/**'
-            if [[ -n "$previous" ]]; then
-              printf '\n[查看完整变更](https://github.com/%s/compare/%s...%s)\n' "$GITHUB_REPOSITORY" "$previous" "$TAG"
-            fi
-          } > "$notes"
+          extracted=""
+          if [[ -f CHANGELOG.md ]]; then
+            extracted="$(tr -d '\r' < CHANGELOG.md | awk -v h="## ${TAG}" '
+              index($0, h " ") == 1 || $0 == h { flag=1; next }
+              /^## / && flag { exit }
+              flag { print }
+            ' | sed '/./,$!d')"
+          fi
+          if [[ -n "$extracted" ]]; then
+            printf '%s\n' "$extracted" > "$notes"
+          else
+            previous="$(git describe --first-parent --tags --match 'v[0-9]*' --exclude "$TAG" --abbrev=0 HEAD^ 2>/dev/null || true)"
+            range="${previous:+${previous}..}HEAD"
+            {
+              printf '## 本版改动\n\n'
+              git log --no-merges --format='- %s (%h)' "$range" -- . ':(exclude)logo/**'
+            } > "$notes"
+          fi
 
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
             --prerelease=false --latest \
-            --title "TVLab ${VERSION}" --notes-file "$notes"
+            --title "TVLab ${TAG}" --notes-file "$notes"
 
   build-and-release:
     needs: plan
@@ -178,25 +183,41 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          SHORT_SHA="$(git rev-parse --short HEAD)"
-          PKG="dist/TVLab-${VERSION}-fnOS.fpk"
-          SUM="${PKG}.sha256"
-
           TAG="v${VERSION}"
-          TITLE="TVLab ${VERSION} (Pre-release @ ${SHORT_SHA})"
           if existing="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft 2>/dev/null)"; then
             if jq -e '(.isPrerelease | not) and (.isDraft | not)' <<< "$existing" >/dev/null; then
-              TAG="dev-latest"
-              TITLE="TVLab fnOS Dev Pre-release (${VERSION} @ ${SHORT_SHA})"
+              echo "Stable release ${TAG} already exists; skipping pre-release publish until VERSION is bumped."
+              exit 0
             fi
           fi
 
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          PKG="dist/TVLab-${VERSION}-fnOS.fpk"
+          SUM="${PKG}.sha256"
+          TITLE="TVLab ${TAG}（预发布）"
           NOTES="$RUNNER_TEMP/dev-notes.md"
-          {
-            echo "来自 \`dev\` 分支（\`${SHORT_SHA}\`）的飞牛 fnOS 预发布测试包，真机验证通过后合入 \`main\` 将直接转正，无需二次编译。"
-            echo ""
-            git log -n 10 --no-merges --format='- %s (`%h`)'
-          } > "$NOTES"
+
+          extracted=""
+          if [[ -f CHANGELOG.md ]]; then
+            extracted="$(tr -d '\r' < CHANGELOG.md | awk -v h="## ${TAG}" '
+              index($0, h " ") == 1 || $0 == h { flag=1; next }
+              /^## / && flag { exit }
+              flag { print }
+            ' | sed '/./,$!d')"
+          fi
+          if [[ -n "$extracted" ]]; then
+            {
+              echo "> 预发布测试包（\`${SHORT_SHA}\`），真机验证通过后合入 \`main\` 将直接转正。"
+              echo ""
+              printf '%s\n' "$extracted"
+            } > "$NOTES"
+          else
+            {
+              echo "> 预发布测试包（\`${SHORT_SHA}\`），真机验证通过后合入 \`main\` 将直接转正。"
+              echo ""
+              git log -n 10 --no-merges --format='- %s (`%h`)'
+            } > "$NOTES"
+          fi
 
           git tag -f "$TAG" HEAD
           git push origin "refs/tags/${TAG}" --force

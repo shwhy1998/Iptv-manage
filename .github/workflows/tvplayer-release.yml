@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       promote: ${{ steps.check.outputs.promote }}
+      skip: ${{ steps.check.outputs.skip }}
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
     steps:
@@ -41,9 +42,22 @@ jobs:
           TAG="tv-v${VERSION}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
 
           if [[ "${{ github.event_name }}" != "pull_request" && "${{ github.ref }}" == "refs/heads/main" ]]; then
             if rel_json="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,assets 2>/dev/null)"; then
+              if jq -e '
+                (.isPrerelease | not) and (.isDraft | not) and
+                (.assets | map(.name) | (index("TVLab-TV.apk") != null and index("TVLab-TV.apk.sha256") != null))
+              ' <<< "$rel_json" >/dev/null; then
+                if git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null 2>&1 && \
+                   git diff --quiet "refs/tags/${TAG}" HEAD -- tvplayer; then
+                  echo "promote=false" >> "$GITHUB_OUTPUT"
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  echo "Release ${TAG} is already published with zero tvplayer diff; skipping build."
+                  exit 0
+                fi
+              fi
               if jq -e '
                 .isPrerelease and (.isDraft | not) and
                 (.assets | map(.name) | (index("TVLab-TV.apk") != null and index("TVLab-TV.apk.sha256") != null))
@@ -79,17 +93,28 @@ jobs:
           git tag -f "$TAG" HEAD
           git push origin "refs/tags/${TAG}" --force
 
-          previous="$(git describe --first-parent --tags --match 'tv-v[0-9]*' --exclude "$TAG" --abbrev=0 HEAD^ 2>/dev/null || true)"
-          range="HEAD"
-          if [[ -n "$previous" ]]; then
-            range="${previous}..HEAD"
-          fi
-
           notes="$RUNNER_TEMP/tv-promote-notes.md"
-          {
-            printf '## TVLab TV %s\n\n' "$VERSION"
-            git log --no-merges --format='- %s (%h)' "$range" -- tvplayer/
-          } > "$notes"
+          extracted=""
+          if [[ -f CHANGELOG.md ]]; then
+            for h in "## ${TAG}" "## v${VERSION}"; do
+              extracted="$(tr -d '\r' < CHANGELOG.md | awk -v h="$h" '
+                index($0, h " ") == 1 || $0 == h { flag=1; next }
+                /^## / && flag { exit }
+                flag { print }
+              ' | sed '/./,$!d')"
+              [[ -n "$extracted" ]] && break
+            done
+          fi
+          if [[ -n "$extracted" ]]; then
+            printf '%s\n' "$extracted" > "$notes"
+          else
+            previous="$(git describe --first-parent --tags --match 'tv-v[0-9]*' --exclude "$TAG" --abbrev=0 HEAD^ 2>/dev/null || true)"
+            range="${previous:+${previous}..}HEAD"
+            {
+              printf '## TVLab TV v%s\n\n' "$VERSION"
+              git log --no-merges --format='- %s (%h)' "$range" -- tvplayer/
+            } > "$notes"
+          fi
 
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
             --prerelease=false \
@@ -97,7 +122,7 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.promote != 'true'
+    if: needs.plan.outputs.promote != 'true' && needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -131,7 +156,7 @@ jobs:
 
   release:
     needs: [plan, build]
-    if: needs.plan.outputs.promote != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    if: needs.plan.outputs.promote != 'true' && needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -177,28 +202,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BEFORE_SHA: ${{ github.event.before }}
         run: |
+          set -euo pipefail
           version="$(tr -d '\r\n ' < tvplayer/VERSION)"
           stable="tv-v$version"
-          preview="$stable-build.$GITHUB_RUN_NUMBER"
           assets=(TVLab-TV.apk TVLab-TV.apk.sha256)
-          {
-            printf '## TVLab TV %s\n\n' "$version"
-            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
-              git log --format='- %s (%h)' "$BEFORE_SHA..$GITHUB_SHA" -- tvplayer/
-            else
-              git log -1 --format='- %s (%h)' "$GITHUB_SHA"
-            fi
-          } > "$RUNNER_TEMP/release-notes.md"
-          if ! gh release view "$stable" --json tagName >/dev/null 2>&1; then
-            gh release create "$stable" "${assets[@]}" --target "$GITHUB_SHA" \
-              --title "TVLab TV v$version" --notes-file "$RUNNER_TEMP/release-notes.md"
-            exit 0
+          notes="$RUNNER_TEMP/release-notes.md"
+          extracted=""
+          if [[ -f CHANGELOG.md ]]; then
+            for h in "## ${stable}" "## v${version}"; do
+              extracted="$(tr -d '\r' < CHANGELOG.md | awk -v h="$h" '
+                index($0, h " ") == 1 || $0 == h { flag=1; next }
+                /^## / && flag { exit }
+                flag { print }
+              ' | sed '/./,$!d')"
+              [[ -n "$extracted" ]] && break
+            done
           fi
-          if gh release view "$preview" --json tagName >/dev/null 2>&1; then
-            exit 0
+          if [[ -n "$extracted" ]]; then
+            printf '%s\n' "$extracted" > "$notes"
+          else
+            {
+              printf '## TVLab TV v%s\n\n' "$version"
+              git log -n 10 --no-merges --format='- %s (%h)' -- tvplayer/
+            } > "$notes"
           fi
-          gh release create "$preview" "${assets[@]}" --target "$GITHUB_SHA" --prerelease \
-            --title "TVLab TV v$version (build $GITHUB_RUN_NUMBER)" --notes-file "$RUNNER_TEMP/release-notes.md"
+          if ! gh release view "$stable" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null 2>&1; then
+            gh release create "$stable" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "TVLab TV v$version" --notes-file "$notes"
+          fi
       - name: Publish TVLab TV Dev Pre-release
         if: github.ref == 'refs/heads/dev'
         env:
@@ -206,23 +237,41 @@ jobs:
         run: |
           set -euo pipefail
           version="$(tr -d '\r\n ' < tvplayer/VERSION)"
-          short_sha="$(git rev-parse --short HEAD)"
-
           tag="tv-v${version}"
-          title="TVLab TV v${version} (Pre-release @ ${short_sha})"
           if existing="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft 2>/dev/null)"; then
             if jq -e '(.isPrerelease | not) and (.isDraft | not)' <<< "$existing" >/dev/null; then
-              tag="tv-dev-latest"
-              title="TVLab TV Dev Pre-release (${version} @ ${short_sha})"
+              echo "Stable release ${tag} already exists; skipping pre-release publish until tvplayer/VERSION is bumped."
+              exit 0
             fi
           fi
 
+          short_sha="$(git rev-parse --short HEAD)"
+          title="TVLab TV v${version}（预发布）"
           notes="$RUNNER_TEMP/tv-dev-notes.md"
-          {
-            echo "来自 \`dev\` 分支（\`${short_sha}\`）的电视端预发布测试包，真机验证通过后合入 \`main\` 将直接转正，无需二次编译。"
-            echo ""
-            git log -n 10 --no-merges --format='- %s (`%h`)' -- tvplayer/ .github/workflows/tvplayer-release.yml
-          } > "$notes"
+          extracted=""
+          if [[ -f CHANGELOG.md ]]; then
+            for h in "## ${tag}" "## v${version}"; do
+              extracted="$(tr -d '\r' < CHANGELOG.md | awk -v h="$h" '
+                index($0, h " ") == 1 || $0 == h { flag=1; next }
+                /^## / && flag { exit }
+                flag { print }
+              ' | sed '/./,$!d')"
+              [[ -n "$extracted" ]] && break
+            done
+          fi
+          if [[ -n "$extracted" ]]; then
+            {
+              echo "> 预发布测试包（\`${short_sha}\`），真机验证通过后合入 \`main\` 将直接转正。"
+              echo ""
+              printf '%s\n' "$extracted"
+            } > "$notes"
+          else
+            {
+              echo "> 预发布测试包（\`${short_sha}\`），真机验证通过后合入 \`main\` 将直接转正。"
+              echo ""
+              git log -n 10 --no-merges --format='- %s (`%h`)' -- tvplayer/ .github/workflows/tvplayer-release.yml
+            } > "$notes"
+          fi
 
           git tag -f "$tag" HEAD
           git push origin "refs/tags/${tag}" --force
