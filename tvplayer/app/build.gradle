@@ -9,7 +9,7 @@ android {
         minSdk 23
         targetSdk 34
         versionCode providers.gradleProperty('ciVersionCode').map { it.toInteger() }.getOrElse(100)
-        versionName rootProject.file('VERSION').text.trim()
+        versionName rootProject.file('../VERSION').text.trim()
         def devAbi = providers.gradleProperty('devAbi').orNull
         ndk {
             if (devAbi) {
