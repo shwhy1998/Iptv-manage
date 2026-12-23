@@ -69,9 +69,10 @@ jobs:
 
           if [[ "${{ github.event_name }}" != "pull_request" && "${{ github.ref }}" == "refs/heads/main" ]]; then
             if rel_json="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,assets 2>/dev/null)"; then
-              has_all_assets="$(jq -r --arg fpk "$FPK" '
+              has_all_assets="$(jq -r --arg fpk "$FPK" --arg fpk_sum "TVLab-v${VERSION}-fnOS.fpk.sha256" --arg apk_sum "TVLab-v${VERSION}-TV.apk.sha256" '
                 (.assets | map(.name) |
-                  (index($fpk) != null and index("TVLab-TV.apk") != null and index("checksums.txt") != null))
+                  (index($fpk) != null and index("TVLab-TV.apk") != null and
+                   index($fpk_sum) != null and index($apk_sum) != null))
               ' <<< "$rel_json")"
               if [[ "$has_all_assets" == "true" ]] && \
                  git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null 2>&1 && \
@@ -271,9 +272,11 @@ jobs:
           set -euo pipefail
           FPK="release-assets/TVLab-${VERSION}-fnOS.fpk"
           APK="release-assets/TVLab-TV.apk"
-          SUMS="release-assets/checksums.txt"
-          (cd release-assets && sha256sum "TVLab-${VERSION}-fnOS.fpk" "TVLab-TV.apk" > checksums.txt)
-          ASSETS=("$FPK" "$APK" "$SUMS")
+          FPK_SUM="release-assets/TVLab-v${VERSION}-fnOS.fpk.sha256"
+          APK_SUM="release-assets/TVLab-v${VERSION}-TV.apk.sha256"
+          (cd release-assets && sha256sum "TVLab-${VERSION}-fnOS.fpk" > "TVLab-v${VERSION}-fnOS.fpk.sha256")
+          (cd release-assets && sha256sum "TVLab-TV.apk" > "TVLab-v${VERSION}-TV.apk.sha256")
+          ASSETS=("$FPK" "$APK" "$FPK_SUM" "$APK_SUM")
 
           notes="$RUNNER_TEMP/release-notes.md"
           extracted=""
