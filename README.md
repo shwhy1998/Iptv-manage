@@ -2,12 +2,17 @@
 
 局域网 IPTV 一体化控制中枢与大屏播放器：**飞牛 fnOS 管理台（TVLab Server）** + **Android TV 客户端（TVLab TV）**。
 
-[Releases 下载](https://github.com/shwhy1998/tvlab/releases) · [快速上手](#快速上手) · [内置台标库](./logo/) · [飞牛打包说明](./fnos/README.md) · [更新日志](./CHANGELOG.md)
+[Releases 下载](https://github.com/shwhy1998/tvlab/releases) · [快速上手](#快速上手) · [合规声明](#定位边界与合规免责声明) · [内置台标库](./logo/) · [飞牛打包说明](./fnos/README.md) · [更新日志](./CHANGELOG.md) · [许可证](./LICENSE)
 
 ## 使用说明
 
 - **运行环境**：管理台支持 **飞牛 fnOS 1.1.3100+**（`x86-64` / `ARM64`）；客户端支持 **Android TV 6.0+**（双 ABI：`armeabi-v7a` + `arm64-v8a`）。
-- **定位边界**：本项目只做频道管理、台标/EPG 聚合、大屏播放与设备策略控制，**不提供直播源，也不内置组播转发**；播放运营商组播需搭配 `rtp2httpd` 等无状态转发网关（可部署在路由器或局域网任意设备）。
+
+## 定位边界与合规免责声明
+
+- 本项目仅限家庭局域网内配合个人已合法订阅的运营商宽带 IPTV 业务或个人合法影音源学习自用；播放运营商组播需自行搭配 `rtp2httpd` 等无状态转发网关（可部署在路由器或局域网任意设备）。
+- **本项目不提供、不聚合、不内置任何直播源、组播地址、频道节目内容或加密破解工具，也不内置组播转发网关**。
+- 严禁将本项目用于接入、分发或传播未经著作权人授权的视听节目或盗版直播源，严禁公网暴露或任何商业化用途；使用者须严格遵守《中华人民共和国著作权法》及广播电视相关法律法规，一切违规使用责任由使用者自行承担。
 
 ## 核心特性
 
@@ -55,8 +60,21 @@ DEV_MODE=1 PORT=18787 DATA_DIR=./data go run ./cmd/tvlab-server
 cd tvplayer && ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-## 鸣谢
+## 内置台标版权与避风港声明
 
-- [rtp2httpd](https://github.com/stackia/rtp2httpd) — 高性能无状态组播转 HTTP / FCC 转发引擎
-- [AndroidX Media3](https://github.com/androidx/media) & [Jellyfin Media3 FFmpeg Decoder](https://github.com/jellyfin/jellyfin-androidx-media) — 电视端播放与音频解码支持
+本仓库 [logo/](./logo/) 目录收录的电视台台标图片（及飞牛端内置台标库），其商标权与美术作品著作权均归各对应广播电视机构及原权利人所有，仅作家庭局域网个人设备本地频道识别与学习研究展示，不作任何商业用途。台标素材来源说明详见 [logo/README.md](./logo/README.md)。如任何权利人认为相关图片涉及侵权，请通过 GitHub Issue 或联系仓库维护者，核实后将第一时间予以删除。
+
+## 鸣谢与非隶属声明
+
+- [stackia/rtp2httpd](https://github.com/stackia/rtp2httpd)（GNU GPL-2.0）— 推荐搭配的无状态组播转 HTTP / FCC 转发引擎（未内置）
+- [AndroidX Media3 (ExoPlayer)](https://github.com/androidx/media)（Apache-2.0）— Android TV 端媒体播放引擎
+- [Jellyfin Media3 FFmpeg Decoder](https://github.com/jellyfin/jellyfin-androidx-media)（GNU GPL-3.0）— Android TV 端音频软解扩展
+- [Go](https://go.dev/)（BSD-3-Clause）— 零第三方依赖后端实现语言
 - [飞牛 fnOS](https://www.fnnas.com/) — 私有云系统与应用运行环境
+
+本项目为独立开源项目，与各广播电视机构、飞牛 fnOS、Google / AndroidX、Jellyfin、rtp2httpd 等无任何官方隶属、合作或背书关系。
+
+## 开源许可证与合规说明
+
+- 本项目依据 [GNU General Public License v3.0 (GPL-3.0)](./LICENSE) 开源。
+- Android TV 客户端（`TVLab TV`）链接了 `org.jellyfin.media3:media3-ffmpeg-decoder`（GNU GPL-3.0），因此本仓库整体采用 GNU GPL-3.0 以完整遵守 Copyleft 授权义务；相关组件上游源码可自 [jellyfin/jellyfin-androidx-media](https://github.com/jellyfin/jellyfin-androidx-media) 获取。
