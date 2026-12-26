@@ -1,4 +1,6 @@
 const main = document.querySelector('#main');
+const topbar = document.querySelector('#topbar');
+const sidebarPulse = document.querySelector('#sidebar-pulse');
 const navChCount = document.querySelector('#nav-ch-count');
 const navDevCount = document.querySelector('#nav-dev-count');
 const verText = document.querySelector('#ver-text');
@@ -317,11 +319,23 @@ document.addEventListener('input', e => {
 });
 
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  if (activeSelectPortal) {
-    e.preventDefault();
-    closeAllSelects();
-  } else if (!modal.open && drawer.classList.contains('open')) closeDrawer();
+  if (e.key === 'Escape') {
+    if (activeSelectPortal) {
+      e.preventDefault();
+      closeAllSelects();
+    } else if (!modal.open && drawer.classList.contains('open')) closeDrawer();
+    return;
+  }
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && page === 'channels' && !modal.open && drawerBackdrop.hidden) {
+    const active = document.activeElement;
+    if (active && active.matches('input,textarea,select,[contenteditable]')) return;
+    const input = main.querySelector('[name="channel-search"]');
+    if (input) {
+      e.preventDefault();
+      input.focus();
+      input.select();
+    }
+  }
 });
 window.addEventListener('resize', () => closeAllSelects());
 document.addEventListener('scroll', e => {
@@ -418,32 +432,208 @@ function logoSrc(ch, saved = true) {
   return '';
 }
 
+// ==================== 主题管理（自动 / 浅色 / 深色） ====================
+
+const THEME_STORAGE_KEY = 'tvlab-theme';
+const themeMql = window.matchMedia('(prefers-color-scheme: dark)');
+let themeMode = (() => {
+  const saved = localStorage.getItem(THEME_STORAGE_KEY);
+  return (saved === 'light' || saved === 'dark') ? saved : 'auto';
+})();
+let resolvedTheme = themeMode === 'auto' ? (themeMql.matches ? 'dark' : 'light') : themeMode;
+
+function themeIconName(mode) {
+  return mode === 'light' ? 'sun' : mode === 'dark' ? 'moon' : 'monitor';
+}
+
+function themeLabelText(mode) {
+  return mode === 'light' ? '浅色' : mode === 'dark' ? '深色' : '自动';
+}
+
+function updateThemeControls() {
+  for (const btn of document.querySelectorAll('.theme-switch [data-action="set-theme"]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.value === themeMode));
+  }
+  const mobileBtn = document.querySelector('.topbar-theme-mobile');
+  if (mobileBtn) {
+    mobileBtn.innerHTML = ico(themeIconName(themeMode), 15);
+    mobileBtn.title = `当前：${themeLabelText(themeMode)}（点击切换主题）`;
+    mobileBtn.setAttribute('aria-label', mobileBtn.title);
+  }
+}
+
+function applyTheme(mode, persist = true) {
+  themeMode = (mode === 'light' || mode === 'dark') ? mode : 'auto';
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, themeMode); } catch {}
+  }
+  resolvedTheme = themeMode === 'auto' ? (themeMql.matches ? 'dark' : 'light') : themeMode;
+  document.documentElement.dataset.theme = resolvedTheme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = resolvedTheme === 'dark' ? '#131821' : '#f1f5f9';
+  updateThemeControls();
+  syncAllLogosForTheme();
+}
+
+themeMql.addEventListener('change', () => {
+  if (themeMode === 'auto') applyTheme('auto', false);
+});
+
+updateThemeControls();
+
+// ==================== 浅色模式透明白字台标选择性转墨 ====================
+
 const logoShapeCache = new Map();
+const lightLogoCache = new Map(); // abs origSrc -> dataURL | origSrc
+
+function absUrl(src) {
+  try { return new URL(src, document.baseURI).href; } catch { return src; }
+}
 
 function balanceLogoSize(img) {
   if (!img || !img.naturalWidth || !img.naturalHeight) return;
-  const key = img.currentSrc || img.src;
+  const orig = img.dataset.origSrc || img.currentSrc || img.src;
+  const key = absUrl(orig);
   const shape = (img.naturalWidth / img.naturalHeight) >= 1.75 ? 'wide' : 'std';
   if (key) logoShapeCache.set(key, shape);
   img.dataset.logoShape = shape;
 }
 
+function clampByte(n) {
+  return n < 0 ? 0 : n > 255 ? 255 : Math.round(n);
+}
+
+function adaptLogoForLight(img) {
+  if (resolvedTheme !== 'light' || !img || !img.naturalWidth || !img.naturalHeight) return;
+  const orig = img.dataset.origSrc;
+  if (!orig) return;
+  const key = absUrl(orig);
+  if (lightLogoCache.has(key)) {
+    const cached = lightLogoCache.get(key);
+    if (img.getAttribute('src') !== cached) img.src = cached;
+    return;
+  }
+  try {
+    const maxSide = 160;
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.drawImage(img, 0, 0, w, h);
+    const id = ctx.getImageData(0, 0, w, h);
+    const d = id.data;
+
+    // Detect solid-background badge logos by inspecting outer border opacity
+    let borderTotal = 0;
+    let borderOpaque = 0;
+    for (let x = 0; x < w; x++) {
+      borderTotal += 2;
+      if (d[(x * 4) + 3] > 200) borderOpaque++;
+      if (d[(((h - 1) * w + x) * 4) + 3] > 200) borderOpaque++;
+    }
+    for (let y = 1; y < h - 1; y++) {
+      borderTotal += 2;
+      if (d[(y * w * 4) + 3] > 200) borderOpaque++;
+      if (d[(((y * w) + (w - 1)) * 4) + 3] > 200) borderOpaque++;
+    }
+    if (borderTotal > 0 && borderOpaque / borderTotal > 0.65) {
+      lightLogoCache.set(key, orig);
+      return;
+    }
+
+    // Measure share of bright neutral (white/light-gray) visible pixels
+    let visible = 0;
+    let lightNeutral = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] <= 35) continue;
+      visible++;
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const max = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const min = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      const sat = max - min;
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (luma > 185 && sat < 48) lightNeutral++;
+    }
+    if (!visible || lightNeutral / visible < 0.12) {
+      lightLogoCache.set(key, orig);
+      return;
+    }
+
+    // Selectively convert neutral whites/light-grays to Graphite slate ink; keep colored marks intact
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] <= 20) continue;
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const max = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const min = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      const sat = max - min;
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const nw = Math.max(0, Math.min(1, (62 - sat) / 38));
+      const lw = Math.max(0, Math.min(1, (luma - 125) / 100));
+      const t = nw * lw;
+      if (t <= 0) continue;
+      const inv = (255 - luma) * 0.42;
+      const tr = 20 + inv;
+      const tg = 30 + inv;
+      const tb = 46 + inv;
+      d[i] = clampByte(r * (1 - t) + tr * t);
+      d[i + 1] = clampByte(g * (1 - t) + tg * t);
+      d[i + 2] = clampByte(b * (1 - t) + tb * t);
+    }
+    ctx.putImageData(id, 0, 0);
+    const adapted = canvas.toDataURL('image/png');
+    lightLogoCache.set(key, adapted);
+    if (resolvedTheme === 'light' && img.isConnected) img.src = adapted;
+  } catch {
+    lightLogoCache.set(key, orig);
+  }
+}
+
+function syncAllLogosForTheme() {
+  for (const img of document.querySelectorAll('img[data-logo-img]')) {
+    const orig = img.dataset.origSrc;
+    if (!orig) continue;
+    if (resolvedTheme === 'dark') {
+      if (img.getAttribute('src') !== orig) img.src = orig;
+    } else {
+      const key = absUrl(orig);
+      if (lightLogoCache.has(key)) {
+        const cached = lightLogoCache.get(key);
+        if (img.getAttribute('src') !== cached) img.src = cached;
+      } else if (img.complete && img.naturalWidth > 0) {
+        adaptLogoForLight(img);
+      }
+    }
+  }
+}
+
 document.addEventListener('load', e => {
-  if (e.target instanceof HTMLImageElement && e.target.hasAttribute('data-logo-img')) {
-    balanceLogoSize(e.target);
+  if (!(e.target instanceof HTMLImageElement) || !e.target.hasAttribute('data-logo-img')) return;
+  balanceLogoSize(e.target);
+  const orig = e.target.dataset.origSrc;
+  if (resolvedTheme === 'light' && orig && e.target.getAttribute('src') === orig) {
+    adaptLogoForLight(e.target);
   }
 }, true);
 
+function logoImgSrc(orig) {
+  if (resolvedTheme !== 'light') return orig;
+  return lightLogoCache.get(absUrl(orig)) || orig;
+}
+
 function logoShapeAttr(src) {
-  const cached = logoShapeCache.get(new URL(src, document.baseURI).href);
-  return `data-logo-img${cached ? ` data-logo-shape="${cached}"` : ''}`;
+  const cached = logoShapeCache.get(absUrl(src));
+  return `data-logo-img data-orig-src="${esc(src)}"${cached ? ` data-logo-shape="${cached}"` : ''}`;
 }
 
 function logoTile(ch, saved = true) {
   const initials = ch.name?.match(/^CCTV-(.+)$/i)?.[1] || Array.from(ch.name || '台').slice(0, 2).join('');
   const src = logoSrc(ch, saved);
   if (!src) return `<span class="logo-tile is-empty"><span class="initials">${esc(initials)}</span></span>`;
-  return `<span class="logo-tile"><img ${logoShapeAttr(src)} src="${esc(src)}" alt="" loading="lazy" onerror="this.parentElement.classList.add('is-empty');this.replaceWith(Object.assign(document.createElement('span'),{className:'initials',textContent:'${esc(initials)}'}))"></span>`;
+  return `<span class="logo-tile"><img ${logoShapeAttr(src)} src="${esc(logoImgSrc(src))}" alt="" loading="lazy" onerror="this.parentElement.classList.add('is-empty');this.replaceWith(Object.assign(document.createElement('span'),{className:'initials',textContent:'${esc(initials)}'}))"></span>`;
 }
 
 function epgLabel(sourceId, epgId) {
@@ -506,14 +696,98 @@ function formatBytes(n) {
   return `${n} B`;
 }
 
-// ==================== 顶栏状态更新 ====================
+// ==================== 侧边栏与顶栏状态更新 ====================
 
 function renderTopbar() {
   if (verText) verText.textContent = `v${runtime.version}`;
-  for (const btn of document.querySelectorAll('.top-nav-item')) {
+  if (navChCount) navChCount.textContent = state?.channels?.length ? String(state.channels.length) : '';
+  if (navDevCount) {
+    const onlineCnt = liveClients.filter(c => c.online).length;
+    const boundCnt = (state?.tvDevices || []).length;
+    navDevCount.textContent = onlineCnt > 0 ? `${onlineCnt}` : (boundCnt ? `${boundCnt}` : '');
+  }
+  for (const btn of document.querySelectorAll('.nav-item')) {
     if (btn.dataset.page === page) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   }
+
+  if (sidebarPulse && state) {
+    const gwUrl = (state.gateway?.baseUrl || '').trim();
+    let gwDot = '';
+    let gwText = '未配置';
+    if (gwUrl) {
+      if (!gatewayTest) { gwDot = 'warn'; gwText = '待检测'; }
+      else if (gatewayTest.ok) { gwDot = 'ok'; gwText = `${gatewayTest.latencyMs ?? 0}ms`; }
+      else { gwDot = 'bad'; gwText = '离线'; }
+    }
+    const discOn = Boolean(runtime.discoveryActive);
+    const discPort = runtime.discoveryPort || 18788;
+    const origin = bestOrigin();
+    sidebarPulse.innerHTML = `<div class="pulse-row">
+        <span class="pulse-label"><span class="status-dot ${gwDot}"></span>转发网关</span>
+        <span class="pulse-val mono">${esc(gwText)}</span>
+      </div>
+      <div class="pulse-row">
+        <span class="pulse-label"><span class="status-dot ${discOn ? 'accent' : ''}"></span>自动发现</span>
+        <span class="pulse-val mono">${discOn ? `UDP ${discPort}` : '手动'}</span>
+      </div>
+      <div class="pulse-addr">
+        <span class="pulse-addr-text mono" title="${esc(origin)}">${esc(origin.replace(/^https?:\/\//i, ''))}</span>
+        <button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(origin)}" title="复制服务地址">${ico('copy', 13)}</button>
+      </div>`;
+  }
+
+  if (!topbar || !state) return;
+  const mobileBrand = `<button type="button" class="topbar-brand-mobile" data-page="overview" aria-label="TVLab 首页">
+    <svg viewBox="0 0 32 32" width="22" height="22" fill="none" aria-hidden="true">
+      <rect width="32" height="32" rx="7" fill="#0e7c7b"/>
+      <path d="M9.5 11.5h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z" stroke="#fff" stroke-width="2"/>
+      <circle cx="16" cy="17.5" r="2.2" fill="#fff"/>
+    </svg>
+  </button>`;
+
+  let title = '概览';
+  let sub = '运行状态、在线终端与频道分布';
+  let actions = `<button type="button" class="btn sm soft" data-action="refresh-overview">${ico('refresh', 13)} 刷新状态</button>`;
+
+  if (page === 'channels') {
+    const groups = groupNames(state);
+    const counts = new Map();
+    for (const c of state.channels) counts.set(c.group || '', (counts.get(c.group || '') || 0) + 1);
+    const hasUngrouped = counts.has('');
+    if (groupFilter && ![...groups, ...(hasUngrouped ? [''] : [])].includes(groupFilter.slice(1))) groupFilter = '';
+    const vis = filteredChannels();
+    const totalLines = vis.reduce((s, c) => s + c.lines.length, 0);
+    title = !groupFilter ? '全部频道' : groupFilter === ':' ? '未分组' : groupFilter.slice(1);
+    sub = `${vis.length} 个频道 · ${totalLines} 条线路`;
+    actions = `<button type="button" class="btn sm ghost" data-action="open-import">${ico('upload', 13)} 批量导入</button>
+      <button type="button" class="btn sm ghost" data-action="open-automatch">${ico('sparkles', 13)} 智能匹配</button>
+      <button type="button" class="btn sm primary" data-action="new-ch">${ico('plus', 14)} 新增频道</button>`;
+  } else if (page === 'devices') {
+    const onlineCnt = liveClients.filter(c => c.online).length;
+    const boundCnt = (state.tvDevices || []).length;
+    title = '设备与客户端';
+    sub = `${onlineCnt} 台在线 · ${boundCnt} 台已绑定`;
+    actions = `<button type="button" class="btn sm ghost" data-action="open-adb-bootstrap">${ico('upload', 13)} ADB 装机</button>
+      <button type="button" class="btn sm ghost" data-action="reload-clients">${ico('refresh', 13)} 刷新状态</button>
+      <button type="button" class="btn sm primary" data-action="device-add">${ico('plus', 14)} 添加电视</button>`;
+  } else if (page === 'settings') {
+    title = '设置';
+    sub = '网关、FCC、台标仓库、EPG 与备份';
+    actions = `<div class="sub-tabs" role="tablist" aria-label="设置分类">
+      <button type="button" class="sub-tab" data-action="set-settings-tab" data-value="general" aria-selected="${settingsTab === 'general'}">基础与网络</button>
+      <button type="button" class="sub-tab" data-action="set-settings-tab" data-value="epg" aria-selected="${settingsTab === 'epg'}">EPG 节目单</button>
+    </div>`;
+  }
+
+  topbar.innerHTML = `<div class="topbar-title-group">
+    ${mobileBrand}
+    <h1 class="topbar-title">${esc(title)}</h1>
+    <span class="topbar-sub tnum">${esc(sub)}</span>
+    <button type="button" class="btn sm icon-only soft topbar-theme-mobile" data-action="cycle-theme" title="当前：${esc(themeLabelText(themeMode))}（点击切换主题）" aria-label="切换主题">${ico(themeIconName(themeMode), 15)}</button>
+  </div>
+  <div class="topbar-actions">${actions}</div>`;
+  updateThemeControls();
 }
 
 // ==================== 悬浮批量条 ====================
@@ -544,8 +818,6 @@ function renderChannelsPage() {
   const hasUngrouped = counts.has('');
   if (groupFilter && ![...groups, ...(hasUngrouped ? [''] : [])].includes(groupFilter.slice(1))) groupFilter = '';
   const vis = filteredChannels();
-  const title = !groupFilter ? '全部频道' : groupFilter === ':' ? '未分组' : groupFilter.slice(1);
-  const totalLines = vis.reduce((s, c) => s + c.lines.length, 0);
 
   const groupItems = [
     ['', '全部', state.channels.length],
@@ -562,9 +834,10 @@ function renderChannelsPage() {
   let bodyHTML = '';
   if (!vis.length) {
     bodyHTML = `<div class="card empty-state">
-      ${ico('tv', 36)}
-      <div>${state.channels.length ? '没有找到匹配的频道' : '还没有添加频道'}</div>
-      ${state.channels.length ? '' : '<button type="button" class="btn primary" data-action="open-import">批量导入 M3U / TXT</button>'}
+      <span class="empty-motif">${ico('tv', 32)}</span>
+      <div class="empty-title">${state.channels.length ? '没有找到匹配的频道' : '还没有添加频道'}</div>
+      <div>${state.channels.length ? '尝试清空搜索词或切换其他分组。' : '批量导入 M3U / TXT 后可自动合并同名多线路并匹配内置台标。'}</div>
+      ${state.channels.length ? '' : '<button type="button" class="btn primary" data-action="open-import" style="margin-top:6px;">批量导入 M3U / TXT</button>'}
     </div>`;
   } else if (viewMode === 'grid') {
     bodyHTML = `<div class="ch-grid">${vis.map(ch => {
@@ -585,7 +858,7 @@ function renderChannelsPage() {
             <div class="ch-card-meta">
               <span>${esc(ch.group || '未分组')}</span>
               <span>·</span>
-              <span>${ch.lines.length} 线路</span>
+              <span class="tnum">${ch.lines.length} 线路</span>
             </div>
           </div>
           ${fccOn ? '<span class="pill ok ch-card-fcc">FCC</span>' : ''}
@@ -605,64 +878,64 @@ function renderChannelsPage() {
       </article>`;
     }).join('')}</div>`;
   } else {
-    const hasMulti = vis.some(c => c.lines.length > 1);
-    const hasEpg = vis.some(c => c.epgId && c.epgSourceId);
-    const metaClass = ['ch-meta', 'ch-meta-cols', hasMulti ? 'has-multi' : '', hasEpg ? 'has-epg' : ''].filter(Boolean).join(' ');
-    bodyHTML = `<section class="card ch-list">${vis.map(ch => {
-      const sel = selectedChannels.has(ch.id);
-      const epg = epgLabel(ch.epgSourceId, ch.epgId);
-      const fccOn = ch.lines.some(l => l.protocol === 'rtp' && (l.mode === 'custom' ? Boolean(l.fcc) : l.mode === 'inherit' && Boolean(state.fcc)));
-      return `<article class="ch-row ${sel ? 'is-selected' : ''}" draggable="${!selectMode}" data-ch-id="${esc(ch.id)}">
-        ${selectMode
-          ? `<input class="ch-check" type="checkbox" name="select-ch" value="${esc(ch.id)}" ${sel ? 'checked' : ''}>`
-          : `<span class="ch-drag" title="按住上下拖动排序">${ico('grip', 15)}</span>`}
-        ${logoTile(ch, true)}
-        <div class="ch-main">
-          <div class="ch-name-line">${probeBadge(ch)}<strong>${esc(ch.name)}</strong></div>
-          <div class="ch-sub">
-            <span>${esc(ch.group || '未分组')}</span>
-            <span>·</span>
-            <span class="mono">${esc(ch.lines[0]?.target || '')}</span>
+    bodyHTML = `<section class="card ch-list">
+      <div class="ch-list-head" aria-hidden="true">
+        <span></span>
+        <span>台标</span>
+        <span>频道</span>
+        <span>主线路地址</span>
+        <span class="ch-col-meta" style="text-align:right;">线路 · EPG</span>
+        <span style="text-align:right;">${selectMode ? '' : '操作'}</span>
+      </div>
+      ${vis.map(ch => {
+        const sel = selectedChannels.has(ch.id);
+        const epg = epgLabel(ch.epgSourceId, ch.epgId);
+        const primary = ch.lines[0] || {};
+        const proto = (primary.protocol || 'rtp').toUpperCase();
+        const fccOn = ch.lines.some(l => l.protocol === 'rtp' && (l.mode === 'custom' ? Boolean(l.fcc) : l.mode === 'inherit' && Boolean(state.fcc)));
+        return `<article class="ch-row ${sel ? 'is-selected' : ''}" draggable="${!selectMode}" data-ch-id="${esc(ch.id)}">
+          ${selectMode
+            ? `<input class="ch-check" type="checkbox" name="select-ch" value="${esc(ch.id)}" ${sel ? 'checked' : ''}>`
+            : `<span class="ch-drag" title="按住上下拖动排序">${ico('grip', 14)}</span>`}
+          ${logoTile(ch, true)}
+          <div class="ch-main">
+            <div class="ch-name-line">${probeBadge(ch)}<strong>${esc(ch.name)}</strong></div>
+            <div class="ch-group-label">${esc(ch.group || '未分组')}</div>
           </div>
-        </div>
-        <div class="${metaClass}">
-          ${hasMulti ? `<span class="ch-meta-col ch-meta-lines">${ch.lines.length > 1 ? `<span class="pill">${ch.lines.length} 线路</span>` : ''}</span>` : ''}
-          <span class="ch-meta-col ch-meta-fcc">${fccOn ? `<span class="pill ok">FCC</span>` : ''}</span>
-          ${hasEpg ? `<span class="ch-meta-col ch-meta-epg">${epg ? `<button type="button" class="pill accent btn-pill" data-action="preview-epg" data-id="${esc(ch.id)}" title="${esc(epg)} · 查看今日节目单"><span class="pill-text">${esc(epg)}</span></button>` : ''}</span>` : ''}
-        </div>
-        ${selectMode ? '' : `<div class="ch-actions">
-          <button type="button" class="btn sm soft" data-action="edit-ch" data-id="${esc(ch.id)}">编辑</button>
-        </div>`}
-      </article>`;
-    }).join('')}</section>`;
+          <div class="ch-stream-cell">
+            <span class="proto-chip">${esc(proto)}</span>
+            <span class="mono truncate" title="${esc(primary.target || '')}">${esc(primary.target || '—')}</span>
+          </div>
+          <div class="ch-meta-cols">
+            <span class="ch-meta-text">${ch.lines.length} 线${fccOn ? ' · FCC' : ''}</span>
+            ${epg ? `<span class="ch-meta-epg"><button type="button" class="pill accent btn-pill" data-action="preview-epg" data-id="${esc(ch.id)}" title="${esc(epg)} · 查看今日节目单"><span class="pill-text">${esc(epg)}</span></button></span>` : ''}
+          </div>
+          <div class="ch-actions">
+            ${selectMode ? '' : `<button type="button" class="btn sm ghost" data-action="edit-ch" data-id="${esc(ch.id)}">编辑</button>`}
+          </div>
+        </article>`;
+      }).join('')}
+    </section>`;
   }
 
-  return `<header class="page-head">
-    <div>
-      <h1>${esc(title)}</h1>
-      <p>${vis.length} 个频道 · ${totalLines} 条线路${!selectMode && viewMode === 'list' ? ' · 拖动左侧把手可调整顺序' : ''}</p>
+  return `<div class="ch-toolbar-stack">
+    <div class="group-bar">
+      ${groupItems.map(([val, name, cnt]) => `<button type="button" class="group-pill" data-action="filter-group" data-value="${esc(val)}" aria-pressed="${val === groupFilter}"><span>${esc(name)}</span><small>${cnt}</small></button>`).join('')}
+      <button type="button" class="btn sm ghost" data-action="open-groups" style="margin-left:auto;">${ico('folder', 13)} 管理分组</button>
     </div>
-    <div class="btn-row">
-      <button type="button" class="btn soft" data-action="open-import">${ico('upload', 14)} 批量导入</button>
-      <button type="button" class="btn soft" data-action="open-automatch">${ico('sparkles', 14)} 智能匹配</button>
-      <button type="button" class="btn primary" data-action="new-ch">${ico('plus', 15)} 新增频道</button>
-    </div>
-  </header>
-  <div class="group-bar">
-    ${groupItems.map(([val, name, cnt]) => `<button type="button" class="group-pill" data-action="filter-group" data-value="${esc(val)}" aria-pressed="${val === groupFilter}"><span>${esc(name)}</span><small>${cnt}</small></button>`).join('')}
-    <button type="button" class="group-pill" data-action="open-groups" style="margin-left:auto;">${ico('folder', 13)} 管理分组</button>
-  </div>
-  <div class="filter-bar">
-    <div class="search-wrap">
-      <span class="search-ico">${ico('search', 15)}</span>
-      <input type="search" name="channel-search" placeholder="搜索频道名或组播地址…" value="${esc(channelQuery)}">
-    </div>
-    <div class="filter-bar-right">
-      <button type="button" class="btn sm soft" data-action="probe-channels" ${probingChannels || !vis.length ? 'disabled' : ''}>${ico('activity', 13)} ${probingChannels ? '体检中…' : '线路体检'}</button>
-      <button type="button" class="btn sm ${selectMode ? 'primary' : 'soft'}" data-action="toggle-select">${ico('checkSquare', 13)} ${selectMode ? '退出多选' : '批量多选'}</button>
-      <div class="seg-control" role="group" aria-label="视图切换">
-        <button type="button" data-action="set-view" data-value="list" aria-pressed="${viewMode === 'list'}">${ico('list', 14)} 列表</button>
-        <button type="button" data-action="set-view" data-value="grid" aria-pressed="${viewMode === 'grid'}">${ico('grid', 14)} 卡片</button>
+    <div class="filter-bar">
+      <div class="search-wrap">
+        <span class="search-ico">${ico('search', 14)}</span>
+        <input type="search" name="channel-search" placeholder="搜索频道名或组播地址…" value="${esc(channelQuery)}">
+        <span class="search-kbd" aria-hidden="true">/</span>
+      </div>
+      <div class="filter-bar-right">
+        <button type="button" class="btn sm ghost" data-action="probe-channels" ${probingChannels || !vis.length ? 'disabled' : ''}>${ico('activity', 13)} ${probingChannels ? '体检中…' : '线路体检'}</button>
+        <button type="button" class="btn sm ${selectMode ? 'tint' : 'ghost'}" data-action="toggle-select">${ico('checkSquare', 13)} ${selectMode ? '退出多选' : '批量多选'}</button>
+        <div class="seg-control" role="group" aria-label="视图切换">
+          <button type="button" data-action="set-view" data-value="list" aria-pressed="${viewMode === 'list'}">${ico('list', 13)} 列表</button>
+          <button type="button" data-action="set-view" data-value="grid" aria-pressed="${viewMode === 'grid'}">${ico('grid', 13)} 卡片</button>
+        </div>
       </div>
     </div>
   </div>
@@ -698,7 +971,8 @@ function renderOverviewPage() {
   const gwUrl = (state.gateway?.baseUrl || '').trim();
   const gwHost = gwUrl.replace(/^https?:\/\//i, '');
   let gwVal = '未配置';
-  let gwBadge = '';
+  let gwIsText = true;
+  let gwStatus = '';
   let gwSub = '前往设置填写 rtp2httpd 地址';
   if (gwUrl) {
     if (!gatewayTest) {
@@ -706,11 +980,12 @@ function renderOverviewPage() {
       gwSub = gwHost;
     } else if (gatewayTest.ok) {
       gwVal = `${gatewayTest.latencyMs ?? 0}<small>ms</small>`;
-      gwBadge = '<span class="pill ok">正常</span>';
+      gwIsText = false;
+      gwStatus = '<span class="status-inline ok"><span class="status-dot ok"></span>正常</span>';
       gwSub = gwHost;
     } else {
-      gwVal = '异常';
-      gwBadge = '<span class="pill" style="color:var(--danger);background:var(--danger-soft);">离线</span>';
+      gwVal = '离线';
+      gwStatus = '<span class="status-inline bad"><span class="status-dot bad"></span>异常</span>';
       gwSub = gatewayTest.detail || gwHost;
     }
   }
@@ -722,7 +997,7 @@ function renderOverviewPage() {
     if (r.ok) probeOk++; else probeBad++;
   }
   const chSub = (probeOk + probeBad) > 0
-    ? `体检 ${probeOk} 正常${probeBad ? ` · ${probeBad} 异常` : ''}`
+    ? `${totalLines} 线路 · 体检 ${probeOk} 正常${probeBad ? ` / ${probeBad} 异常` : ''}`
     : `${totalLines} 线路 · ${fccCount} 开启 FCC`;
 
   const onlineList = liveClients.filter(c => c.online);
@@ -732,131 +1007,136 @@ function renderOverviewPage() {
   const m3uUrl = `${origin}/playlist.m3u`;
   const bootstrapUrl = `${origin}/tv/bootstrap`;
 
-  const p = state.clientPolicy || {};
-  const policyBits = [
-    p.audioDecoder === 'ffmpeg' ? 'FFmpeg 音频' : p.audioDecoder === 'system' ? '系统音频' : '本地音频',
-    p.autoSwitchLine === 'on' ? '自动切线' : null,
-    p.osdTimeoutSec ? `${p.osdTimeoutSec}s 信息栏` : null
-  ].filter(Boolean).join(' · ');
-
   const groups = groupNames(state);
   const counts = new Map();
   for (const c of state.channels) counts.set(c.group || '', (counts.get(c.group || '') || 0) + 1);
-  const segPalette = ['#3065de', '#0b9989', '#8863d3', '#dd8623', '#d55d84', '#688ba7'];
   const groupSegs = [
-    ...groups.map((g, i) => ({ val: ':' + g, name: g, count: counts.get(g) || 0, color: segPalette[i % segPalette.length] })),
-    ...(counts.has('') ? [{ val: ':', name: '未分组', count: counts.get(''), color: '#555b61' }] : [])
-  ].filter(s => s.count > 0);
+    ...groups.map(g => ({ val: ':' + g, name: g, count: counts.get(g) || 0 })),
+    ...(counts.has('') ? [{ val: ':', name: '未分组', count: counts.get('') }] : [])
+  ].filter(s => s.count > 0).sort((a, b) => b.count - a.count);
+  const maxGroupCnt = groupSegs.length ? groupSegs[0].count : 1;
 
-  return `<header class="page-head">
-    <div>
-      <h1>概览</h1>
-      <p>运行状态、正在收看的终端与频道分布一目了然</p>
+  return `<section class="ov-metrics" aria-label="核心运行指标">
+    <button type="button" class="ov-hero" data-page="devices">
+      <div class="ov-metric-label">
+        <span>在线电视</span>
+        <span class="tnum" style="color:var(--muted);">${boundCount} 已绑定</span>
+      </div>
+      <div class="ov-hero-val">${onlineList.length}<small>台</small></div>
+      <div class="ov-metric-note">${esc(apkMeta ? `托管客户端 v${apkMeta.version}` : '暂未托管客户端 APK')}</div>
+    </button>
+
+    <div class="ov-supports">
+      <button type="button" class="ov-support" data-page="channels">
+        <div class="ov-metric-label">
+          <span>频道总数</span>
+          ${probeBad ? `<span class="status-inline bad"><span class="status-dot bad"></span>${probeBad} 异常</span>` : ''}
+        </div>
+        <div class="ov-support-val">${totalCh}<small>个</small></div>
+        <div class="ov-metric-note tnum">${esc(chSub)}</div>
+      </button>
+
+      <button type="button" class="ov-support" data-page="settings">
+        <div class="ov-metric-label">
+          <span>转发网关</span>
+          ${gwStatus}
+        </div>
+        <div class="ov-support-val ${gwIsText ? 'is-text' : ''}">${gwVal}</div>
+        <div class="ov-metric-note mono">${esc(gwSub)}</div>
+      </button>
+
+      <button type="button" class="ov-support" data-page="settings">
+        <div class="ov-metric-label">
+          <span>EPG 覆盖</span>
+          <span class="tnum" style="color:var(--muted);">${epgLinked}/${totalCh}</span>
+        </div>
+        <div class="ov-support-val">${epgPct}<small>%</small></div>
+        <div class="ov-metric-note tnum">${esc(epgSub)}</div>
+      </button>
     </div>
-    <button type="button" class="btn soft" data-action="refresh-overview">${ico('refresh', 14)} 刷新状态</button>
-  </header>
-
-  <section class="ov-kpis">
-    <button type="button" class="ov-kpi" data-page="channels">
-      <div class="ov-kpi-top"><span>频道</span>${probeBad ? `<span class="pill" style="color:var(--danger);background:var(--danger-soft);">${probeBad} 异常</span>` : ''}</div>
-      <div class="ov-kpi-val">${totalCh}<small>个</small></div>
-      <div class="ov-kpi-sub">${esc(chSub)}</div>
-    </button>
-
-    <button type="button" class="ov-kpi" data-page="settings">
-      <div class="ov-kpi-top"><span>转发网关</span>${gwBadge}</div>
-      <div class="ov-kpi-val">${gwVal}</div>
-      <div class="ov-kpi-sub mono">${esc(gwSub)}</div>
-    </button>
-
-    <button type="button" class="ov-kpi" data-page="settings">
-      <div class="ov-kpi-top"><span>EPG 覆盖</span><span class="pill">${epgLinked}/${totalCh}</span></div>
-      <div class="ov-kpi-val">${epgPct}<small>%</small></div>
-      <div class="ov-kpi-sub">${esc(epgSub)}</div>
-    </button>
-
-    <button type="button" class="ov-kpi" data-page="devices">
-      <div class="ov-kpi-top"><span>在线电视</span><span class="pill">${boundCount} 已绑定</span></div>
-      <div class="ov-kpi-val">${onlineList.length}<small>台</small></div>
-      <div class="ov-kpi-sub">${apkMeta ? `托管客户端 v${esc(apkMeta.version)}` : '未托管客户端 APK'}</div>
-    </button>
   </section>
 
   <div class="ov-layout">
-    <div>
-      <section class="card card-pad setting-section">
-        <div class="ov-card-head">
+    <div class="ov-col">
+      <section class="card card-pad">
+        <div class="section-head">
           <h2>实时收看与终端</h2>
-          <button type="button" class="btn sm soft" data-page="devices">设备管理</button>
+          <button type="button" class="btn sm ghost" data-page="devices">管理设备</button>
         </div>
         ${onlineList.length
-          ? onlineList.map(c => {
+          ? `<div class="ov-live-list">${onlineList.map(c => {
               const chObj = state.channels.find(x => x.id === c.channelId || x.name === c.channelName);
               return `<div class="ov-live-row">
-                ${chObj ? logoTile(chObj, true) : ''}
-                <div style="min-width:0;flex:1;">
-                  <div style="font-weight:600;display:flex;align-items:center;gap:8px;">
+                ${chObj ? logoTile(chObj, true) : `<span class="logo-tile is-empty">${ico('monitor', 15)}</span>`}
+                <div class="ov-live-info">
+                  <div class="ov-live-title">
                     <span class="live-dot"></span>
                     <span>${esc(c.name || c.model || c.clientId)}</span>
-                    ${c.appVersion ? `<span class="pill mono">v${esc(c.appVersion)}</span>` : ''}
+                    ${c.appVersion ? `<span class="tnum" style="font-size:11.5px;font-weight:500;color:var(--muted);">v${esc(c.appVersion)}</span>` : ''}
                   </div>
-                  <div style="font-size:12.5px;color:var(--text-2);margin-top:3px;">${c.channelName ? `正在播放 ${esc(c.channelName)}` : '待机中'} · <span class="mono" style="color:var(--muted);">${esc(c.ip || '')}</span></div>
+                  <div class="ov-live-sub">
+                    <span>${c.channelName ? `正在播放 ${esc(c.channelName)}` : '待机中'}</span>
+                    ${c.ip ? `<span>·</span><span class="mono">${esc(c.ip)}</span>` : ''}
+                  </div>
                 </div>
               </div>`;
-            }).join('')
+            }).join('')}</div>`
           : `<div class="ov-live-empty">
-              ${ico('monitor', 28)}
-              <div>当前没有正在播放的电视终端</div>
-              <div style="font-size:12px;">TVLab TV 连入 <span class="mono">${esc(origin)}</span> 后会在这里实时显示收看画面</div>
+              <span class="empty-motif">${ico('monitor', 26)}</span>
+              <div class="empty-title">当前没有正在播放的电视终端</div>
+              <div style="font-size:12px;">打开 TVLab TV 并通过 6 位配对码接入后，这里会实时显示在看频道</div>
             </div>`}
       </section>
 
-      <section class="card card-pad setting-section">
-        <div class="ov-card-head">
+      <section class="card card-pad">
+        <div class="section-head">
           <h2>频道分布</h2>
-          <span style="font-size:12px;color:var(--muted);">${groupSegs.length} 个分组</span>
+          <span class="section-meta tnum">${groupSegs.length} 个分组</span>
         </div>
-        ${groupSegs.length ? `
-          <div class="ov-bar-track">
-            ${groupSegs.map(s => `<div class="ov-bar-seg" style="flex:${s.count};background:${s.color};" title="${esc(s.name)} (${s.count})"></div>`).join('')}
-          </div>
-          <div class="ov-legend">
-            ${groupSegs.map(s => `<span class="ov-legend-item"><i style="background:${s.color};"></i><span>${esc(s.name)}</span><span class="mono" style="color:var(--muted);">${s.count}</span></span>`).join('')}
-          </div>`
-          : '<div style="color:var(--muted);font-size:13px;">暂无频道数据</div>'}
+        ${groupSegs.length
+          ? `<div class="hbar-list">${groupSegs.map((s, i) => {
+              const pct = Math.max(4, Math.round((s.count / maxGroupCnt) * 100));
+              const alpha = Math.max(0.28, 1 - i * 0.14).toFixed(2);
+              return `<button type="button" class="hbar-row" data-action="filter-group" data-value="${esc(s.val)}" title="查看「${esc(s.name)}」频道">
+                <span class="hbar-label">${esc(s.name)}</span>
+                <span class="hbar-track"><span class="hbar-fill" style="width:${pct}%;opacity:${alpha};display:block;"></span></span>
+                <span class="hbar-count">${s.count}</span>
+              </button>`;
+            }).join('')}</div>`
+          : '<div style="color:var(--muted);font-size:13px;padding-top:10px;">暂无频道数据</div>'}
       </section>
     </div>
 
-    <section class="card card-pad setting-section">
-      <div class="ov-card-head">
+    <section class="card card-pad">
+      <div class="section-head">
         <h2>服务摘要</h2>
-        <button type="button" class="btn sm soft" data-action="open-m3u-preview">M3U 预览</button>
+        <button type="button" class="btn sm ghost" data-action="open-m3u-preview">M3U 预览</button>
       </div>
       <div class="ov-kv-list">
         <div class="ov-kv">
           <span class="ov-kv-k">TVLab 接入</span>
           <span class="ov-kv-v">
             <span class="mono truncate" title="${esc(origin)}">${esc(origin)}</span>
-            <button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(origin)}" title="复制服务地址">${ico('copy', 14)}</button>
+            <button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(origin)}" title="复制服务地址">${ico('copy', 13)}</button>
           </span>
         </div>
         <div class="ov-kv">
           <span class="ov-kv-k">标准 M3U</span>
           <span class="ov-kv-v">
             <span class="mono truncate" title="${esc(m3uUrl)}">/playlist.m3u</span>
-            <button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(m3uUrl)}" title="复制 M3U 链接">${ico('copy', 14)}</button>
+            <button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(m3uUrl)}" title="复制 M3U 链接">${ico('copy', 13)}</button>
           </span>
         </div>
         <div class="ov-kv">
           <span class="ov-kv-k">客户端协议</span>
           <span class="ov-kv-v">
             <span class="mono truncate" title="${esc(bootstrapUrl)}">/tv/bootstrap</span>
-            <button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(bootstrapUrl)}" title="复制客户端接口">${ico('copy', 14)}</button>
+            <button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(bootstrapUrl)}" title="复制客户端接口">${ico('copy', 13)}</button>
           </span>
         </div>
         <div class="ov-kv">
           <span class="ov-kv-k">远程配置</span>
-          <span class="ov-kv-v"><span>按电视独立下发</span></span>
+          <span class="ov-kv-v">按电视独立下发</span>
         </div>
         <div class="ov-kv">
           <span class="ov-kv-k">托管 APK</span>
@@ -864,7 +1144,7 @@ function renderOverviewPage() {
         </div>
         <div class="ov-kv">
           <span class="ov-kv-k">内置台标</span>
-          <span class="ov-kv-v"><span>${builtinLogos.length} 个（${builtinCatalog.source === 'repo' ? '仓库同步' : '内置'}）</span></span>
+          <span class="ov-kv-v tnum">${builtinLogos.length} 个（${builtinCatalog.source === 'repo' ? '仓库同步' : '内置'}）</span>
         </div>
       </div>
     </section>
@@ -957,40 +1237,28 @@ function renderDevicesPage() {
     </div>`;
   }).join('');
 
-  return `<header class="page-head">
-    <div>
-      <h1>设备与客户端</h1>
-      <p>局域网自动发现配对 TVLab TV、托管 APK 内网 OTA，以及按单台电视独立下发分组与播放策略</p>
-    </div>
-    <div class="btn-row">
-      <button type="button" class="btn soft" data-action="open-adb-bootstrap">${ico('upload', 14)} ADB 首次装机</button>
-      <button type="button" class="btn soft" data-action="reload-clients">${ico('refresh', 14)} 刷新状态</button>
-      <button type="button" class="btn tint" data-action="device-add">${ico('plus', 15)} 手动添加电视</button>
-    </div>
-  </header>
-
-  <div class="settings-grid">
+  return `<div class="devices-top-grid">
     <section class="card card-pad setting-section">
-      <div class="ov-card-head" style="min-height:30px;">
+      <div class="section-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <h2>配对码接入</h2>
-          <span class="pill ${discActive ? 'ok' : ''}">${discActive ? `局域网自动发现 · UDP ${discPort}` : '手动地址模式'}</span>
+          <span class="status-inline ${discActive ? 'ok' : ''}"><span class="status-dot ${discActive ? 'accent' : ''}"></span>${discActive ? `自动发现 · UDP ${discPort}` : '手动地址模式'}</span>
         </div>
-        <button type="button" class="btn sm soft" data-action="refresh-pairing">${ico('refresh', 13)} 换一个</button>
+        <button type="button" class="btn sm ghost" data-action="refresh-pairing">${ico('refresh', 13)} 换一个</button>
       </div>
-      <p class="card-desc">电视打开 TVLab TV 自动发现同局域网本机服务，无需手填地址；遥控器直接输入下方 6 位配对码即可绑定（有效 10 分钟）。</p>
+      <p class="card-desc">打开 TVLab TV 自动发现同局域网服务，遥控器输入下方 6 位配对码即可绑定（有效 10 分钟）。</p>
       <div class="pair-code-box">
         <span class="pair-code-digits mono">${esc(formatPairCode(pairingInfo?.code))}</span>
-        <button type="button" class="btn sm soft" data-action="copy-text" data-text="${esc(pairingInfo?.code || '')}">${ico('copy', 13)} 复制配对码</button>
+        <button type="button" class="btn sm soft" data-action="copy-text" data-text="${esc(pairingInfo?.code || '')}">${ico('copy', 13)} 复制</button>
       </div>
       <details class="pair-fallback">
         <summary>跨网段或未搜到服务？查看手动接入地址</summary>
         <div class="ov-endpoint-row" style="margin-top:8px;">
-          <span class="mono">${esc(origin)}</span>
+          <span class="mono truncate">${esc(origin)}</span>
           <button type="button" class="btn sm soft" data-action="copy-text" data-text="${esc(origin)}">${ico('copy', 13)} 复制地址</button>
         </div>
       </details>
-      ${unboundClients.length ? `<div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+      ${unboundClients.length ? `<div style="display:flex;flex-direction:column;gap:8px;margin-top:2px;">
         <div style="font-size:12px;color:var(--accent);font-weight:600;">发现未绑定客户端</div>
         ${unboundClients.map(c => `<div class="ov-endpoint-row">
           <span style="font-size:13px;">${esc(c.name || c.model || c.clientId)} <small class="mono" style="color:var(--muted);">${esc(c.ip || '')}</small></span>
@@ -1000,15 +1268,15 @@ function renderDevicesPage() {
     </section>
 
     <section class="card card-pad setting-section">
-      <div class="ov-card-head" style="min-height:30px;">
+      <div class="section-head">
         <h2>APK 托管与内网 OTA</h2>
-        <span class="pill ${apk ? 'ok' : ''}">${apk ? `v${esc(apk.version)}` : '未托管'}</span>
+        <span class="section-meta mono">${apk ? `v${esc(apk.version)}` : '未托管'}</span>
       </div>
-      <p class="card-desc">电视端启动时检测 <span class="mono">/tv/version</span>，发现新版后从内网 <span class="mono">/tv/app.apk</span> 高速下载并弹出安装确认，无需再接 ADB 或插 U 盘。</p>
+      <p class="card-desc">电视启动检测 <span class="mono">/tv/version</span>，发现新版后从内网 <span class="mono">/tv/app.apk</span> 下载安装。</p>
       <div class="ota-stage-box">
         <div class="ota-stage-info">
           ${apk
-            ? `<strong>v${esc(apk.version)} <small style="font-weight:400;color:var(--muted);">· ${esc(formatBytes(apk.size))}</small></strong>
+            ? `<strong>v${esc(apk.version)} <small style="font-weight:400;color:var(--muted);" class="tnum">· ${esc(formatBytes(apk.size))}</small></strong>
                <span class="mono" style="font-size:11.5px;color:var(--muted);">SHA256 ${esc((apk.sha256 || '').slice(0, 12))}…</span>`
             : `<strong style="color:var(--text-2);">暂未托管客户端安装包</strong>
                <span class="mono" style="font-size:11.5px;color:var(--muted);">${esc(state.apkRepo || 'shwhy1998/tvlab')} Releases</span>`}
@@ -1024,21 +1292,21 @@ function renderDevicesPage() {
       </div>
       <div class="card-foot-note">
         ${apk
-          ? `<span>下载地址：<span class="mono">${esc(dlUrl)}</span></span><button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(dlUrl)}" title="复制下载地址">${ico('copy', 13)}</button>`
-          : '<span>二期发布 TVLab TV 后可一键拉取，也可随时上传本地 APK 托管</span>'}
+          ? `<span class="truncate">下载地址：<span class="mono">${esc(dlUrl)}</span></span><button type="button" class="icon-btn-tiny" data-action="copy-text" data-text="${esc(dlUrl)}" title="复制下载地址">${ico('copy', 13)}</button>`
+          : '<span>可从仓库一键拉取正式版，或手动上传本地 APK 托管</span>'}
       </div>
     </section>
   </div>
 
   <section class="card card-pad setting-section">
-    <div class="ov-card-head">
+    <div class="section-head">
       <h2>家庭电视列表</h2>
-      <span style="font-size:12.5px;color:var(--muted);">每台电视可单独下发可见分组与解码 / 界面策略</span>
+      <span class="section-meta">可按单台电视独立下发可见分组与播放策略</span>
     </div>
     ${listHtml || `<div class="ov-live-empty">
-      ${ico('monitor', 26)}
-      <div>还没有已绑定的电视</div>
-      <div style="font-size:12px;">在电视输入上方 6 位配对码后会自动出现，也可点击右上角「手动添加电视」提前配置</div>
+      <span class="empty-motif">${ico('monitor', 26)}</span>
+      <div class="empty-title">还没有已绑定的电视</div>
+      <div style="font-size:12px;">输入上方 6 位配对码后自动出现，也可点击右上角「添加电视」预先配置</div>
     </div>`}
   </section>`;
 }
@@ -1200,17 +1468,7 @@ function renderSettingsPage() {
         </section>
       </div>`;
 
-  return `<header class="page-head">
-    <div>
-      <h1>设置</h1>
-      <p>转发网关、默认 FCC、EPG 来源、台标仓库与配置备份</p>
-    </div>
-    <div class="sub-tabs" role="tablist">
-      <button type="button" class="sub-tab" data-action="set-settings-tab" data-value="general" aria-selected="${settingsTab === 'general'}">基础与网络</button>
-      <button type="button" class="sub-tab" data-action="set-settings-tab" data-value="epg" aria-selected="${settingsTab === 'epg'}">EPG 节目单</button>
-    </div>
-  </header>
-  ${bodyHTML}`;
+  return bodyHTML;
 }
 
 function openM3uPreviewModal() {
@@ -1735,7 +1993,7 @@ function openBuiltinLogoModal(onPick) {
     return list.map(item => {
       const src = './api/logo-builtin/' + encodeURIComponent(item.file);
       return `<button type="button" class="builtin-pick" data-pick-file="${esc(item.file)}">
-      <img ${logoShapeAttr(src)} src="${src}" alt="" loading="lazy">
+      <img ${logoShapeAttr(src)} src="${esc(logoImgSrc(src))}" alt="" loading="lazy">
       <span>${esc(item.name)}</span>
     </button>`;
     }).join('') || '<p style="color:var(--muted);font-size:13px;">没有匹配的内置台标</p>';
@@ -2385,7 +2643,15 @@ document.addEventListener('click', async e => {
   if (btn && state) {
     const { action, id, value, text } = btn.dataset;
     try {
-      if (action === 'filter-group') {
+      if (action === 'set-theme') {
+        applyTheme(value, true);
+        notice(`已切换为${themeLabelText(themeMode)}模式`);
+      } else if (action === 'cycle-theme') {
+        const order = ['auto', 'light', 'dark'];
+        const nextMode = order[(order.indexOf(themeMode) + 1) % order.length];
+        applyTheme(nextMode, true);
+        notice(`已切换为${themeLabelText(themeMode)}模式`);
+      } else if (action === 'filter-group') {
         setPageHash('channels');
         groupFilter = value;
         try { sessionStorage.setItem('tvlab-group', value); } catch {}
