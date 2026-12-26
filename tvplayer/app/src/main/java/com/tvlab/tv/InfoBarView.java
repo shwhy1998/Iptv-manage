@@ -52,7 +52,7 @@ final class InfoBarView {
         root = TvTheme.row(ctx);
         root.setGravity(Gravity.CENTER_VERTICAL);
         root.setPadding(dp(22), dp(16), dp(24), dp(16));
-        root.setBackground(TvTheme.rounded(ctx, 0xEC121417, 0x24FFFFFF, 18, 1));
+        root.setBackground(TvTheme.rounded(ctx, 0xEE141922, TvTheme.BORDER_STRONG, 18, 1));
 
         // 左侧：无框台标光学槽（仅在无图时显示低饱和首字占位）
         logoBox = new FrameLayout(ctx);
@@ -93,8 +93,8 @@ final class InfoBarView {
         badgeRow.setGravity(Gravity.CENTER_VERTICAL);
         resPill = addPill(badgeRow, TvTheme.BG_CARD_HI, TvTheme.ACCENT_STROKE, TvTheme.ACCENT_BRIGHT);
         fpsPill = addPill(badgeRow, TvTheme.BG_CARD_HI, TvTheme.DIVIDER, TvTheme.INK_SOFT);
-        codecPill = addPill(badgeRow, 0x2A9B8AC4, TvTheme.PURPLE, 0xFFD9D0F0);
-        linePill = addPill(badgeRow, 0x247CC568, TvTheme.ACCENT_STROKE, TvTheme.ACCENT_BRIGHT);
+        codecPill = addPill(badgeRow, 0x2AA78BFA, TvTheme.PURPLE, 0xFFE9D5FF);
+        linePill = addPill(badgeRow, TvTheme.BG_ACTIVE, TvTheme.ACCENT_STROKE, TvTheme.ACCENT_BRIGHT);
         topRow.addView(badgeRow, new LinearLayout.LayoutParams(-2, -2));
 
         content.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
@@ -238,7 +238,7 @@ final class InfoBarView {
             resPill.setText(res);
             boolean is4k = res.contains("4K");
             resPill.setTextColor(is4k ? TvTheme.GOLD : TvTheme.ACCENT_BRIGHT);
-            resPill.setBackground(TvTheme.rounded(ctx, is4k ? 0x2AD9A657 : 0x247CC568,
+            resPill.setBackground(TvTheme.rounded(ctx, is4k ? 0x2AFBBF24 : TvTheme.BG_ACTIVE,
                 is4k ? TvTheme.GOLD : TvTheme.ACCENT_STROKE, 999, 1));
             resPill.setVisibility(View.VISIBLE);
         } else {

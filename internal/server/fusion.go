@@ -639,8 +639,18 @@ func (a *App) handleTVHeartbeat(w http.ResponseWriter, r *http.Request) {
 		ip = r.RemoteAddr
 	}
 	now := time.Now()
+	model := strings.TrimSpace(req.Model)
+	parsedIP := net.ParseIP(ip)
+	isLoopback := parsedIP != nil && parsedIP.IsLoopback()
 
 	a.fusionMu.Lock()
+	for k, v := range a.clients {
+		if k != cid && v.IP == ip {
+			if now.Sub(v.lastSeen) > ClientOnlineTTL || (!isLoopback && model != "" && v.Model == model) {
+				delete(a.clients, k)
+			}
+		}
+	}
 	if len(a.clients) >= MaxActiveClients {
 		if _, exists := a.clients[cid]; !exists {
 			// 淘汰最久未活跃客户端
@@ -660,7 +670,7 @@ func (a *App) handleTVHeartbeat(w http.ResponseWriter, r *http.Request) {
 	a.clients[cid] = &ClientSession{
 		ClientID:    cid,
 		Name:        strings.TrimSpace(req.Name),
-		Model:       strings.TrimSpace(req.Model),
+		Model:       model,
 		AppVersion:  strings.TrimSpace(req.AppVersion),
 		ChannelID:   strings.TrimSpace(req.ChannelID),
 		ChannelName: strings.TrimSpace(req.ChannelName),

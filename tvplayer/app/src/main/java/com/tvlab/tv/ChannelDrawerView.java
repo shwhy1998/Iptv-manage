@@ -60,13 +60,13 @@ final class ChannelDrawerView {
         this.logoLoader = logoLoader;
 
         root = TvTheme.row(ctx);
-        root.setBackground(TvTheme.rounded(ctx, 0xF2121417, 0x22FFFFFF, 18, 1));
+        root.setBackground(TvTheme.rounded(ctx, TvTheme.BG_GLASS, TvTheme.BORDER_STRONG, 18, 1));
         root.setClipToOutline(true);
         root.setVisibility(View.GONE);
 
         // ===== 第 1 栏：分组导航（176dp）=====
         LinearLayout col1 = TvTheme.column(ctx);
-        col1.setBackgroundColor(0x660C0D0F);
+        col1.setBackgroundColor(0x800C1017);
         col1.setPadding(dp(12), dp(14), dp(12), dp(14));
 
         LinearLayout brandHead = TvTheme.row(ctx);
@@ -156,7 +156,7 @@ final class ChannelDrawerView {
 
     private void addVerticalSep(LinearLayout parent) {
         View sep = new View(ctx);
-        sep.setBackgroundColor(0x16FFFFFF);
+        sep.setBackgroundColor(TvTheme.DIVIDER);
         parent.addView(sep, new LinearLayout.LayoutParams(Math.max(1, dp(1)), -1));
     }
 
@@ -361,7 +361,7 @@ final class ChannelDrawerView {
             boolean selected = pos == groupIndex;
             boolean focused = selected && activeCol == COL_GROUPS;
             if (focused) {
-                row.setBackground(TvTheme.focusPill(ctx, 10));
+                row.setBackground(TvTheme.focusRowPill(ctx, 10));
             } else if (selected) {
                 row.setBackground(TvTheme.rounded(ctx, TvTheme.BG_CARD_HI, TvTheme.DIVIDER, 10, 1));
             } else {
@@ -402,7 +402,7 @@ final class ChannelDrawerView {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(12), dp(10), dp(12), dp(10));
             if (focused) {
-                row.setBackground(TvTheme.focusPill(ctx, 12));
+                row.setBackground(TvTheme.focusRowPill(ctx, 12));
             } else if (isPlaying) {
                 row.setBackground(TvTheme.rounded(ctx, TvTheme.BG_ACTIVE, Color.TRANSPARENT, 12, 0));
             } else if (selected) {
@@ -416,7 +416,7 @@ final class ChannelDrawerView {
                 TextView mono = TvTheme.text(ctx, ch.name.length() > 2 ? ch.name.substring(0, 2) : ch.name, 11, TvTheme.INK_SOFT);
                 mono.setTypeface(TvTheme.MEDIUM);
                 mono.setGravity(Gravity.CENTER);
-                mono.setBackground(TvTheme.rounded(ctx, 0x3322262B, 0x1AFFFFFF, 8, 1));
+                mono.setBackground(TvTheme.rounded(ctx, TvTheme.BG_CARD_HI, TvTheme.DIVIDER, 8, 1));
                 logoWrap.addView(mono, new FrameLayout.LayoutParams(-1, -1));
                 if (ch.logo != null && !ch.logo.isEmpty()) {
                     ImageView iv = new ImageView(ctx);
@@ -483,7 +483,7 @@ final class ChannelDrawerView {
                 miniTrack.setWeightSum(1000f);
                 miniTrack.setBackground(TvTheme.rounded(ctx, 0x22FFFFFF, Color.TRANSPARENT, 99, 0));
                 View miniFill = new View(ctx);
-                miniFill.setBackground(TvTheme.rounded(ctx, isPlaying || focused ? TvTheme.ACCENT : 0x997CC568, Color.TRANSPARENT, 99, 0));
+                miniFill.setBackground(TvTheme.rounded(ctx, isPlaying || focused ? TvTheme.ACCENT : 0x992DD4BF, Color.TRANSPARENT, 99, 0));
                 miniTrack.addView(miniFill, new LinearLayout.LayoutParams(0, -1, fillWeight));
                 if (fillWeight < 1000) {
                     miniTrack.addView(new View(ctx), new LinearLayout.LayoutParams(0, -1, 1000 - fillWeight));
@@ -518,16 +518,16 @@ final class ChannelDrawerView {
             LinearLayout row = TvTheme.column(ctx);
             row.setPadding(dp(11), dp(8), dp(11), dp(8));
             if (focused) {
-                row.setBackground(TvTheme.focusPill(ctx, 10));
+                row.setBackground(TvTheme.focusRowPill(ctx, 10));
             } else if (isLive) {
-                row.setBackground(TvTheme.rounded(ctx, 0x1F7CC568, 0x457CC568, 10, 1));
+                row.setBackground(TvTheme.rounded(ctx, TvTheme.BG_ACTIVE, TvTheme.ACCENT_STROKE, 10, 1));
             } else {
                 row.setBackgroundColor(Color.TRANSPARENT);
             }
 
             LinearLayout top = TvTheme.row(ctx);
             top.setGravity(Gravity.CENTER_VERTICAL);
-            int timeColor = isLive ? TvTheme.ACCENT_BRIGHT : (isPast ? 0xFF5A605C : TvTheme.MUTED);
+            int timeColor = isLive ? TvTheme.ACCENT_BRIGHT : (isPast ? TvTheme.MUTED_DIM : TvTheme.MUTED);
             TextView time = TvTheme.text(ctx, clock.format(new Date(p.start)) + " – " + clock.format(new Date(p.end)), 11.5f, timeColor);
             time.setFontFeatureSettings("tnum");
             top.addView(time, new LinearLayout.LayoutParams(0, -2, 1));
@@ -538,7 +538,7 @@ final class ChannelDrawerView {
             }
             row.addView(top);
 
-            int titleColor = (isLive || focused) ? TvTheme.INK : (isPast ? 0xFF636965 : TvTheme.INK_SOFT);
+            int titleColor = (isLive || focused) ? TvTheme.INK : (isPast ? TvTheme.MUTED_DIM : TvTheme.INK_SOFT);
             TextView title = TvTheme.text(ctx, p.title, 13.5f, titleColor);
             if (isLive || focused) title.setTypeface(TvTheme.MEDIUM);
             LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-1, -2);

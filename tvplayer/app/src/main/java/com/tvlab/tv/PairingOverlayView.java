@@ -152,7 +152,7 @@ final class PairingOverlayView {
         // 内嵌服务端发现卡片
         LinearLayout serverBox = TvTheme.column(ctx);
         serverBox.setPadding(dp(16), dp(14), dp(16), dp(14));
-        serverBox.setBackground(TvTheme.rounded(ctx, 0xFF141619, TvTheme.DIVIDER, 12, 1));
+        serverBox.setBackground(TvTheme.rounded(ctx, 0xFF11161F, TvTheme.DIVIDER, 12, 1));
 
         TextView svTag = TvTheme.text(ctx, "目标服务端", 11.5f, TvTheme.MUTED);
         svTag.setTypeface(TvTheme.MEDIUM);
@@ -521,7 +521,7 @@ final class PairingOverlayView {
             boolean active = i == len;
             codeSlots[i].setText(filled ? String.valueOf(code.charAt(i)) : "");
             int stroke = active ? TvTheme.ACCENT : (filled ? TvTheme.ACCENT_STROKE : TvTheme.DIVIDER);
-            int bg = filled ? 0x1A7CC568 : 0xFF141619;
+            int bg = filled ? TvTheme.BG_ACTIVE : 0xFF11161F;
             codeSlots[i].setBackground(TvTheme.rounded(ctx, bg, stroke, 9, active ? 2 : 1));
         }
 
@@ -530,7 +530,7 @@ final class PairingOverlayView {
                 boolean focused = focusZone == FOCUS_KEYS && keyRow == r && keyCol == c;
                 keyButtons[r][c].setBackground(focused
                     ? TvTheme.focusPill(ctx, 8)
-                    : TvTheme.rounded(ctx, 0xFF202328, TvTheme.DIVIDER, 8, 1));
+                    : TvTheme.rounded(ctx, TvTheme.BG_KEY, TvTheme.DIVIDER, 8, 1));
                 keyButtons[r][c].setTextColor(focused ? TvTheme.ACCENT_BRIGHT : TvTheme.INK);
             }
         }
@@ -542,9 +542,9 @@ final class PairingOverlayView {
             if (focused) {
                 bg = TvTheme.focusPill(ctx, 10);
             } else if (primary) {
-                bg = TvTheme.rounded(ctx, 0x247CC568, TvTheme.ACCENT_STROKE, 10, 1);
+                bg = TvTheme.rounded(ctx, TvTheme.BG_ACTIVE, TvTheme.ACCENT_STROKE, 10, 1);
             } else {
-                bg = TvTheme.rounded(ctx, 0xFF202328, TvTheme.DIVIDER, 10, 1);
+                bg = TvTheme.rounded(ctx, TvTheme.BG_KEY, TvTheme.DIVIDER, 10, 1);
             }
             actionButtons[i].setBackground(bg);
             actionButtons[i].setTextColor((focused || primary) ? TvTheme.ACCENT_BRIGHT : TvTheme.INK_SOFT);
@@ -554,7 +554,7 @@ final class PairingOverlayView {
             boolean focused = focusZone == FOCUS_LEFT && leftCol == i;
             leftButtons[i].setBackground(focused
                 ? TvTheme.focusPill(ctx, 10)
-                : TvTheme.rounded(ctx, 0xFF202328, TvTheme.DIVIDER, 10, 1));
+                : TvTheme.rounded(ctx, TvTheme.BG_KEY, TvTheme.DIVIDER, 10, 1));
             leftButtons[i].setTextColor(focused ? TvTheme.ACCENT_BRIGHT : TvTheme.INK_SOFT);
         }
     }

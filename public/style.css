@@ -338,18 +338,6 @@ summary:focus-visible,
   min-width: 0;
 }
 
-.nav-count {
-  font-size: 11.5px;
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.nav-count:empty { display: none; }
-
-.nav-item[aria-current="page"] .nav-count {
-  color: var(--accent);
-}
-
 /* Sidebar 3-mode theme switcher */
 .theme-switch {
   display: grid;
@@ -1244,7 +1232,7 @@ main {
 
 .ch-list-head {
   display: grid;
-  grid-template-columns: 28px 44px minmax(180px, 1.4fr) minmax(160px, 1.2fr) 210px 64px;
+  grid-template-columns: 28px 44px minmax(170px, 1.35fr) minmax(160px, 1.2fr) 92px 128px 56px;
   align-items: center;
   gap: 12px;
   height: 36px;
@@ -1258,7 +1246,7 @@ main {
 
 .ch-row {
   display: grid;
-  grid-template-columns: 28px 44px minmax(180px, 1.4fr) minmax(160px, 1.2fr) 210px 64px;
+  grid-template-columns: 28px 44px minmax(170px, 1.35fr) minmax(160px, 1.2fr) 92px 128px 56px;
   align-items: center;
   gap: 12px;
   min-height: 52px;
@@ -1295,8 +1283,9 @@ main {
 }
 
 .logo-tile {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 44px;
   height: 30px;
   border-radius: 6px;
@@ -1308,6 +1297,9 @@ main {
 }
 
 .logo-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
@@ -1402,11 +1394,10 @@ main {
 .probe-dot.ok { background: var(--ok); }
 .probe-dot.bad { background: var(--danger); }
 
-.ch-meta-cols {
+.ch-lines-col, .ch-epg-col {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+  justify-content: flex-start;
   min-width: 0;
 }
 
@@ -1417,9 +1408,13 @@ main {
   font-variant-numeric: tabular-nums;
 }
 
-.ch-meta-epg {
-  max-width: 116px;
-  display: inline-flex;
+.ch-epg-col .pill {
+  max-width: 100%;
+}
+
+.ch-epg-empty {
+  font-size: 12px;
+  color: var(--gray-4);
 }
 
 .ch-actions {
@@ -2384,9 +2379,9 @@ dialog#modal::backdrop {
     flex: 0 0 auto;
   }
   .ch-list-head, .ch-row {
-    grid-template-columns: 28px 44px minmax(150px, 1.3fr) minmax(130px, 1fr) 64px;
+    grid-template-columns: 28px 44px minmax(150px, 1.3fr) minmax(130px, 1fr) 56px;
   }
-  .ch-col-meta, .ch-meta-cols { display: none; }
+  .ch-col-lines, .ch-lines-col, .ch-col-epg, .ch-epg-col { display: none; }
 }
 
 @media (max-width: 768px) {
@@ -2437,7 +2432,6 @@ dialog#modal::backdrop {
   }
 
   .nav-label { flex: 0; }
-  .nav-count { display: none; }
 
   .topbar {
     height: auto;
@@ -2478,7 +2472,7 @@ dialog#modal::backdrop {
 
   .ch-list-head { display: none; }
   .ch-row {
-    grid-template-columns: 24px 40px minmax(0, 1fr) auto;
+    grid-template-columns: 24px 44px minmax(0, 1fr) auto;
     gap: 10px;
     padding: 10px 12px;
   }

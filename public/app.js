@@ -1,8 +1,6 @@
 const main = document.querySelector('#main');
 const topbar = document.querySelector('#topbar');
 const sidebarPulse = document.querySelector('#sidebar-pulse');
-const navChCount = document.querySelector('#nav-ch-count');
-const navDevCount = document.querySelector('#nav-dev-count');
 const verText = document.querySelector('#ver-text');
 const drawer = document.querySelector('#drawer');
 const drawerBackdrop = document.querySelector('#drawer-backdrop');
@@ -700,12 +698,6 @@ function formatBytes(n) {
 
 function renderTopbar() {
   if (verText) verText.textContent = `v${runtime.version}`;
-  if (navChCount) navChCount.textContent = state?.channels?.length ? String(state.channels.length) : '';
-  if (navDevCount) {
-    const onlineCnt = liveClients.filter(c => c.online).length;
-    const boundCnt = (state?.tvDevices || []).length;
-    navDevCount.textContent = onlineCnt > 0 ? `${onlineCnt}` : (boundCnt ? `${boundCnt}` : '');
-  }
   for (const btn of document.querySelectorAll('.nav-item')) {
     if (btn.dataset.page === page) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
@@ -716,7 +708,7 @@ function renderTopbar() {
     let gwDot = '';
     let gwText = '未配置';
     if (gwUrl) {
-      if (!gatewayTest) { gwDot = 'warn'; gwText = '待检测'; }
+      if (!gatewayTest) { gwDot = ''; gwText = '检测中…'; }
       else if (gatewayTest.ok) { gwDot = 'ok'; gwText = `${gatewayTest.latencyMs ?? 0}ms`; }
       else { gwDot = 'bad'; gwText = '离线'; }
     }
@@ -740,9 +732,17 @@ function renderTopbar() {
   if (!topbar || !state) return;
   const mobileBrand = `<button type="button" class="topbar-brand-mobile" data-page="overview" aria-label="TVLab 首页">
     <svg viewBox="0 0 32 32" width="22" height="22" fill="none" aria-hidden="true">
-      <rect width="32" height="32" rx="7" fill="#0e7c7b"/>
-      <path d="M9.5 11.5h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z" stroke="#fff" stroke-width="2"/>
-      <circle cx="16" cy="17.5" r="2.2" fill="#fff"/>
+      <defs>
+        <linearGradient id="tvlabTopBg" x1="4" y1="0" x2="28" y2="32" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#119795"/>
+          <stop offset="100%" stop-color="#0a5455"/>
+        </linearGradient>
+      </defs>
+      <rect width="32" height="32" rx="7.6" fill="url(#tvlabTopBg)"/>
+      <rect x="0.4" y="0.4" width="31.2" height="31.2" rx="7.2" stroke="rgba(94,234,212,0.38)" stroke-width="0.8"/>
+      <path d="M12.1 6.9 16 10.7 19.9 6.9" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="6.5" y="10.7" width="19" height="14.1" rx="3.2" stroke="#fff" stroke-width="2"/>
+      <path d="M14.3 14.9 19.25 17.75 14.3 20.6 Z" fill="#5eead4"/>
     </svg>
   </button>`;
 
@@ -881,10 +881,11 @@ function renderChannelsPage() {
     bodyHTML = `<section class="card ch-list">
       <div class="ch-list-head" aria-hidden="true">
         <span></span>
-        <span>台标</span>
+        <span style="text-align:center;">台标</span>
         <span>频道</span>
         <span>主线路地址</span>
-        <span class="ch-col-meta" style="text-align:right;">线路 · EPG</span>
+        <span class="ch-col-lines">线路</span>
+        <span class="ch-col-epg">EPG</span>
         <span style="text-align:right;">${selectMode ? '' : '操作'}</span>
       </div>
       ${vis.map(ch => {
@@ -906,9 +907,13 @@ function renderChannelsPage() {
             <span class="proto-chip">${esc(proto)}</span>
             <span class="mono truncate" title="${esc(primary.target || '')}">${esc(primary.target || '—')}</span>
           </div>
-          <div class="ch-meta-cols">
+          <div class="ch-lines-col">
             <span class="ch-meta-text">${ch.lines.length} 线${fccOn ? ' · FCC' : ''}</span>
-            ${epg ? `<span class="ch-meta-epg"><button type="button" class="pill accent btn-pill" data-action="preview-epg" data-id="${esc(ch.id)}" title="${esc(epg)} · 查看今日节目单"><span class="pill-text">${esc(epg)}</span></button></span>` : ''}
+          </div>
+          <div class="ch-epg-col">
+            ${epg
+              ? `<button type="button" class="pill accent btn-pill" data-action="preview-epg" data-id="${esc(ch.id)}" title="${esc(epg)} · 查看今日节目单"><span class="pill-text">${esc(epg)}</span></button>`
+              : '<span class="ch-epg-empty">—</span>'}
           </div>
           <div class="ch-actions">
             ${selectMode ? '' : `<button type="button" class="btn sm ghost" data-action="edit-ch" data-id="${esc(ch.id)}">编辑</button>`}
@@ -1202,7 +1207,7 @@ function renderDevicesPage() {
   const apk = hostedApk?.apk;
   const dlUrl = apk ? `${origin}/tv/app.apk` : '';
   const boundClientIds = new Set(devices.map(d => d.clientId).filter(Boolean));
-  const unboundClients = liveClients.filter(c => !boundClientIds.has(c.clientId));
+  const unboundClients = liveClients.filter(c => c.online && !boundClientIds.has(c.clientId));
   const discActive = Boolean(runtime.discoveryActive);
   const discPort = runtime.discoveryPort || 18788;
 
@@ -2800,6 +2805,7 @@ document.addEventListener('click', async e => {
             body: JSON.stringify({ baseUrl, token })
           });
           gatewayTest = res;
+          gatewayTestedAt = Date.now();
           notice(res.detail, !res.ok);
         } catch (err) {
           gatewayTest = { ok: false, detail: err.message };
@@ -3259,9 +3265,10 @@ try {
   for (const r of (probesInfo.results || [])) probeResults.set(r.channelId, r);
   setBuiltinCatalog(builtins);
   render();
-  if (page === 'overview') {
-    ensureGatewayStatus(false).then(() => { if (page === 'overview') render(); });
-  }
+  ensureGatewayStatus(false).then(() => {
+    if (page === 'overview' && !modal.open && drawerBackdrop.hidden && !isEditingInMain()) render();
+    else renderTopbar();
+  });
 } catch (err) {
   notice(err.message, true);
 }
