@@ -181,4 +181,20 @@ public class TvLabFusionTest {
                 "<action android:name=\"android.intent.action.MAIN\"/> <category android:name=\"android.intent.category.LEANBACK_LAUNCHER\"/>"
             ));
     }
+
+    @Test
+    public void otaUpdaterIsCompatibleWithApi23() throws Exception {
+        assertEquals(6201261L, OtaUpdater.parseContentLength("6201261", 100L));
+        assertEquals(5000000000L, OtaUpdater.parseContentLength(" 5000000000 ", 100L));
+        assertEquals(256L, OtaUpdater.parseContentLength(null, 256L));
+        assertEquals(256L, OtaUpdater.parseContentLength("bad", 256L));
+        assertEquals(256L, OtaUpdater.parseContentLength("-1", 256L));
+        assertEquals(0L, OtaUpdater.parseContentLength(null, -5L));
+        assertFalse(OtaUpdater.useContentUri(23));
+        assertTrue(OtaUpdater.useContentUri(24));
+        java.io.File src = new java.io.File("src/main/java/com/tvlab/tv/OtaUpdater.java");
+        assertTrue("OtaUpdater.java should exist", src.isFile());
+        String code = new String(java.nio.file.Files.readAllBytes(src.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse("OtaUpdater must not call API 24+ getContentLengthLong()", code.contains("getContentLengthLong"));
+    }
 }
