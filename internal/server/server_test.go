@@ -233,3 +233,42 @@ func TestSelectStableReleaseAPKSkipsDraftAndPrerelease(t *testing.T) {
 		t.Fatalf("expected normalized version 1.0.1, got %q", ver)
 	}
 }
+
+func TestHeartbeatEvictsStaleClientFromSameTV(t *testing.T) {
+	app, err := NewApp(t.TempDir(), 0, "", "1.0.3")
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+	sub := app.SubscriptionHandler()
+	send := func(remoteAddr, clientID, model string) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{
+			"clientId":   clientID,
+			"name":       model,
+			"model":      model,
+			"appVersion": "1.0.3",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/tv/heartbeat", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remoteAddr
+		rec := httptest.NewRecorder()
+		sub.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("heartbeat failed for %s: %d %s", clientID, rec.Code, rec.Body.String())
+		}
+	}
+
+	send("192.168.18.143:54321", "tv-old", "MiTV4-ANSM0")
+	send("192.168.18.143:54322", "tv-new", "MiTV4-ANSM0")
+	clients := app.ListClients()
+	if len(clients) != 1 || clients[0].ClientID != "tv-new" {
+		t.Fatalf("expected only tv-new after same-TV re-pair, got %+v", clients)
+	}
+
+	send("127.0.0.1:50001", "tv-loop1", "MiTV4-ANSM0")
+	send("127.0.0.1:50002", "tv-loop2", "MiTV4-ANSM0")
+	clients = app.ListClients()
+	if len(clients) != 3 {
+		t.Fatalf("expected both online loopback clients preserved (total 3), got %d: %+v", len(clients), clients)
+	}
+}

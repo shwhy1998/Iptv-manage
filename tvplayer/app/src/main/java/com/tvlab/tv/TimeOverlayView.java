@@ -46,7 +46,7 @@ final class TimeOverlayView {
         root = TvTheme.column(ctx);
         root.setGravity(Gravity.END);
         root.setPadding(TvTheme.dp(ctx, 14), TvTheme.dp(ctx, 7), TvTheme.dp(ctx, 14), TvTheme.dp(ctx, 7));
-        root.setBackground(TvTheme.rounded(ctx, 0x9E121417, 0x22FFFFFF, 12, 1));
+        root.setBackground(TvTheme.rounded(ctx, 0xB8141922, TvTheme.BORDER_STRONG, 12, 1));
 
         tvDate = TvTheme.text(ctx, "", 11.5f, TvTheme.INK_SOFT);
         tvDate.setFontFeatureSettings("tnum");

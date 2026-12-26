@@ -109,8 +109,8 @@ final class WebConfigServer {
             "<h2>TVLab 手机配源</h2>"
                 + "<form method='post' action='/save'>"
                 + "<input name='url' type='url' required placeholder='http://网关IP:5140/playlist.m3u' "
-                + "style='width:100%;padding:12px;font-size:16px;box-sizing:border-box;border-radius:8px;border:1px solid #456;background:#101b2b;color:#fff'>"
-                + "<button type='submit' style='margin-top:14px;width:100%;padding:12px;font-size:16px;border:0;border-radius:8px;background:#3b82f6;color:#fff'>发送到电视</button>"
+                + "style='width:100%;padding:12px;font-size:16px;box-sizing:border-box;border-radius:8px;border:1px solid #344156;background:#171d27;color:#eef2f7'>"
+                + "<button type='submit' style='margin-top:14px;width:100%;padding:12px;font-size:16px;border:0;border-radius:8px;background:#0e7c7b;color:#fff'>发送到电视</button>"
                 + "</form>");
     }
 
@@ -129,7 +129,7 @@ final class WebConfigServer {
     private static void writeHtml(OutputStream out, String bodyHtml) throws IOException {
         String html = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             + "<title>TVLab 配源</title></head>"
-            + "<body style='font-family:sans-serif;background:#0b1320;color:#f1f5f9;max-width:460px;margin:40px auto;padding:0 18px'>"
+            + "<body style='font-family:sans-serif;background:#0f131a;color:#eef2f7;max-width:460px;margin:40px auto;padding:0 18px'>"
             + bodyHtml + "</body></html>";
         byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
         String hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "

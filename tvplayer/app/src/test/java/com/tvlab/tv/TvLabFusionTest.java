@@ -70,6 +70,78 @@ public class TvLabFusionTest {
     }
 
     @Test
+    public void sameUrlBindsFreshBackupWithoutRetune() {
+        Playlist.Channel old = new Playlist.Channel();
+        old.lines.add(new Playlist.Line("primary", ""));
+        old.lines.add(new Playlist.Line("removed", ""));
+        PlayerController.PlaybackTarget target = new PlayerController.PlaybackTarget();
+        target.channel = old;
+        target.line = old.lines.get(0);
+        Playlist.Channel fresh = new Playlist.Channel();
+        fresh.lines.add(new Playlist.Line("primary", ""));
+        fresh.lines.add(new Playlist.Line("new", ""));
+        assertFalse(target.rebind(fresh, fresh.lines.get(1)));
+        assertTrue(target.rebind(fresh, fresh.lines.get(0)));
+        assertSame(fresh, target.channel);
+        assertSame(fresh.lines.get(0), target.line);
+        assertTrue(target.switchToBackup());
+        assertSame(fresh.lines.get(1), target.line);
+        assertFalse(target.switchToBackup());
+    }
+
+    @Test
+    public void heartbeatRetriesUntilRevisionActuallyApplied() {
+        ServerSync sync = new ServerSync();
+        int first = sync.begin(true);
+        sync.applied(first, "A");
+        sync.finish(first);
+        assertTrue(sync.needsChannels("B"));
+        int failed = sync.begin(true);
+        assertFalse(sync.needsChannels("B"));
+        sync.finish(failed);
+        assertTrue(sync.needsChannels("B"));
+        int retry = sync.begin(true);
+        sync.applied(retry, "B");
+        sync.finish(retry);
+        assertFalse(sync.needsChannels("B"));
+    }
+
+    @Test
+    public void guideWaitsForChannelsAndStaleResponsesCannotOverwriteRevision() {
+        ServerSync sync = new ServerSync();
+        int stale = sync.begin(true);
+        int latest = sync.begin(true);
+        assertEquals(0, sync.begin(false));
+        assertEquals(0, sync.begin(false));
+        assertFalse(sync.current(stale));
+        assertTrue(sync.current(latest));
+        sync.applied(latest, "new");
+        sync.applied(stale, "old");
+        assertFalse(sync.finish(stale));
+        assertTrue(sync.loading());
+        assertTrue(sync.finish(latest));
+        assertFalse(sync.needsChannels("new"));
+        int guide = sync.begin(false);
+        assertNotEquals(0, guide);
+        assertFalse(sync.finish(guide));
+        sync.reset();
+        assertFalse(sync.current(guide));
+        assertTrue(sync.needsChannels("new"));
+    }
+
+    @Test
+    public void emptyCatalogueIsDistinctFromMalformedReply() throws Exception {
+        String base = "http://localhost";
+        TvLabClient.BootstrapResult empty = TvLabClient.parseBootstrap(
+                "{\"revision\":\"empty\",\"channels\":[]}", base);
+        assertTrue(empty.playlist.channels.isEmpty());
+        assertEquals("empty", empty.revision);
+        for (String bad : new String[]{"{}", "{\"channels\":[{}]}", "{\"channels\":null}"}) {
+            assertThrows(java.io.IOException.class, () -> TvLabClient.parseBootstrap(bad, base));
+        }
+    }
+
+    @Test
     public void comparesSemanticVersionsAndNormalizesServerUrls() {
         assertTrue(OtaUpdater.isNewerVersion("1.0.1", "1.0.0"));
         assertTrue(OtaUpdater.isNewerVersion("v1.2.0", "1.0.9"));
@@ -108,5 +180,45 @@ public class TvLabFusionTest {
             xml.replaceAll("\\s+", " ").contains(
                 "<action android:name=\"android.intent.action.MAIN\"/> <category android:name=\"android.intent.category.LEANBACK_LAUNCHER\"/>"
             ));
+    }
+
+    @Test
+    public void otaUpdaterIsCompatibleWithApi23() throws Exception {
+        assertEquals(6201261L, OtaUpdater.parseContentLength("6201261", 100L));
+        assertEquals(5000000000L, OtaUpdater.parseContentLength(" 5000000000 ", 100L));
+        assertEquals(256L, OtaUpdater.parseContentLength(null, 256L));
+        assertEquals(256L, OtaUpdater.parseContentLength("bad", 256L));
+        assertEquals(256L, OtaUpdater.parseContentLength("-1", 256L));
+        assertEquals(0L, OtaUpdater.parseContentLength(null, -5L));
+        assertFalse(OtaUpdater.useContentUri(23));
+        assertTrue(OtaUpdater.useContentUri(24));
+        java.io.File src = new java.io.File("src/main/java/com/tvlab/tv/OtaUpdater.java");
+        assertTrue("OtaUpdater.java should exist", src.isFile());
+        String code = new String(java.nio.file.Files.readAllBytes(src.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse("OtaUpdater must not call API 24+ getContentLengthLong()", code.contains("getContentLengthLong"));
+
+        java.io.File tmpRoot = java.nio.file.Files.createTempDirectory("tvlab-ota-dir-").toFile();
+        try {
+            java.io.File badExt = new java.io.File(tmpRoot, "unwritable-ext");
+            assertTrue(badExt.createNewFile());
+            java.io.File intCache = new java.io.File(tmpRoot, "internal-cache");
+            java.io.File chosen = OtaUpdater.resolveWritableOtaDir(badExt, intCache, true);
+            assertEquals(new java.io.File(intCache, "ota"), chosen);
+            assertTrue("fallback internal ota dir should be created", chosen.isDirectory());
+
+            java.io.File goodExt = new java.io.File(tmpRoot, "good-ext");
+            java.io.File api24Chosen = OtaUpdater.resolveWritableOtaDir(goodExt, intCache, false);
+            assertEquals(new java.io.File(intCache, "ota"), api24Chosen);
+            assertFalse("API 24+ must not touch external cache dir", new java.io.File(goodExt, "ota").exists());
+        } finally {
+            for (java.io.File f : new java.io.File[]{
+                new java.io.File(tmpRoot, "internal-cache/ota"),
+                new java.io.File(tmpRoot, "internal-cache"),
+                new java.io.File(tmpRoot, "unwritable-ext"),
+                tmpRoot
+            }) {
+                f.delete();
+            }
+        }
     }
 }

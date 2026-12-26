@@ -120,10 +120,30 @@ final class PlayerController {
     private boolean allowSoftwareFallback = false;
     private boolean autoSwitchLine = true;
 
-    private Playlist.Channel currentChannel;
-    private Playlist.Line currentLine;
+    static final class PlaybackTarget {
+        Playlist.Channel channel;
+        Playlist.Line line;
+        int failoverAttempts;
+
+        boolean rebind(Playlist.Channel updated, Playlist.Line selected) {
+            if (line == null || !line.url.equals(selected.url)) return false;
+            if (channel != updated) failoverAttempts = 0;
+            channel = updated;
+            line = selected;
+            return true;
+        }
+
+        boolean switchToBackup() {
+            int count = channel.lines.size();
+            if (failoverAttempts + 1 >= count) return false;
+            failoverAttempts++;
+            line = channel.lines.get((channel.lines.indexOf(line) + 1) % count);
+            return true;
+        }
+    }
+
+    private final PlaybackTarget target = new PlaybackTarget();
     private int retryCount;
-    private int failoverAttempts;
     private long tuneStarted;
     private long lastFirstFrameMs = -1;
     private String lastError = "";
@@ -204,8 +224,8 @@ final class PlayerController {
             : st == Player.STATE_BUFFERING ? "BUFFERING"
             : st == Player.STATE_ENDED ? "ENDED" : "IDLE";
         long bufferedMs = player == null ? 0L : Math.max(0L, player.getTotalBufferedDuration());
-        String chName = currentChannel == null ? "" : currentChannel.name;
-        String lineUrl = currentLine == null ? "" : currentLine.url;
+        String chName = target.channel == null ? "" : target.channel.name;
+        String lineUrl = target.line == null ? "" : target.line.url;
         return "{\"channel\":\"" + escJson(chName) + "\""
             + ",\"url\":\"" + escJson(lineUrl) + "\""
             + ",\"state\":\"" + stateName + "\""
@@ -329,13 +349,13 @@ final class PlayerController {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY) {
                     retryCount = 0;
-                    failoverAttempts = 0;
+                    target.failoverAttempts = 0;
                     callback.onStatus("");
                 }
             }
 
             @Override public void onPlayerError(PlaybackException error) {
-                String chName = currentChannel == null ? "未知频道" : currentChannel.name;
+                String chName = target.channel == null ? "未知频道" : target.channel.name;
                 lastError = error.getErrorCodeName() + ": " + (error.getCause() != null ? error.getCause().getMessage() : error.getMessage());
                 Log.w("IptvPlayback", "Playback failed: " + chName + " (" + error.getErrorCodeName() + ")", error);
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && player != null) {
@@ -364,7 +384,7 @@ final class PlayerController {
             }
         });
 
-        if (currentChannel != null && currentLine != null) {
+        if (target.channel != null && target.line != null) {
             commitPlayback();
         }
     }
@@ -372,10 +392,10 @@ final class PlayerController {
     void play(Playlist.Channel channel, Playlist.Line line, boolean debounce) {
         handler.removeCallbacks(pendingTune);
         handler.removeCallbacks(pendingRetry);
-        this.currentChannel = channel;
-        this.currentLine = line;
+        target.channel = channel;
+        target.line = line;
         this.retryCount = 0;
-        this.failoverAttempts = 0;
+        target.failoverAttempts = 0;
         this.metaRes = "";
         this.metaFps = "";
         this.metaCodec = "";
@@ -389,11 +409,16 @@ final class PlayerController {
         }
     }
 
+    // Rebind the pending tune/retry callbacks without restarting a healthy stream.
+    void updatePlayingChannel(Playlist.Channel channel, Playlist.Line line) {
+        if (!target.rebind(channel, line)) play(channel, line, false);
+    }
+
     void stop() {
         handler.removeCallbacks(pendingTune);
         handler.removeCallbacks(pendingRetry);
-        currentChannel = null;
-        currentLine = null;
+        target.channel = null;
+        target.line = null;
         metaRes = "";
         metaFps = "";
         metaCodec = "";
@@ -413,10 +438,10 @@ final class PlayerController {
     }
 
     private void commitPlayback() {
-        if (player == null || currentChannel == null || currentLine == null) return;
+        if (player == null || target.channel == null || target.line == null) return;
         try {
             tuneStarted = SystemClock.elapsedRealtime();
-            player.setMediaItem(MediaItem.fromUri(currentLine.url));
+            player.setMediaItem(MediaItem.fromUri(target.line.url));
             player.prepare();
             player.play();
         } catch (RuntimeException e) {
@@ -426,7 +451,7 @@ final class PlayerController {
     }
 
     private void handlePlaybackFailure() {
-        if (currentChannel == null || currentLine == null) return;
+        if (target.channel == null || target.line == null) return;
         if (retryCount < MAX_RETRIES_PER_LINE) {
             retryCount++;
             long delayMs = retryCount * 900L;
@@ -435,16 +460,11 @@ final class PlayerController {
             handler.postDelayed(pendingRetry, delayMs);
             return;
         }
-        int lineCount = currentChannel.lines.size();
-        if (autoSwitchLine && lineCount > 1 && failoverAttempts + 1 < lineCount) {
-            failoverAttempts++;
-            int curIdx = currentChannel.lines.indexOf(currentLine);
-            int nextIdx = (curIdx + 1) % lineCount;
-            currentLine = currentChannel.lines.get(nextIdx);
+        if (autoSwitchLine && target.switchToBackup()) {
             retryCount = 0;
-            String label = currentLine.label.isEmpty() ? ("线路 " + (nextIdx + 1)) : currentLine.label;
+            String label = target.line.label.isEmpty() ? ("线路 " + (target.channel.lines.indexOf(target.line) + 1)) : target.line.label;
             callback.onStatus("线路异常，已自动切换至「" + label + "」");
-            callback.onLineAutoSwitched(currentChannel, currentLine);
+            callback.onLineAutoSwitched(target.channel, target.line);
             handler.removeCallbacks(pendingRetry);
             handler.postDelayed(pendingRetry, 300L);
             return;

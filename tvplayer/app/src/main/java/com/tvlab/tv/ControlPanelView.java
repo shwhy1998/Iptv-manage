@@ -67,7 +67,7 @@ final class ControlPanelView {
 
         root = TvTheme.column(ctx);
         root.setPadding(dp(18), dp(18), dp(18), dp(14));
-        root.setBackground(TvTheme.rounded(ctx, 0xF2121417, 0x22FFFFFF, 18, 1));
+        root.setBackground(TvTheme.rounded(ctx, TvTheme.BG_GLASS, TvTheme.BORDER_STRONG, 18, 1));
         root.setVisibility(View.GONE);
 
         headerTitle = TvTheme.text(ctx, "快捷控制", 20, TvTheme.INK);
@@ -276,7 +276,7 @@ final class ControlPanelView {
             LinearLayout row = itemViews.get(i);
             boolean sel = i == selectedIndex;
             row.setBackground(sel
-                ? TvTheme.focusPill(ctx, 10)
+                ? TvTheme.focusRowPill(ctx, 10)
                 : TvTheme.rounded(ctx, TvTheme.BG_CARD, Color.TRANSPARENT, 10, 0));
             if (sel) {
                 row.post(() -> scrollView.requestChildRectangleOnScreen(row,

@@ -61,7 +61,10 @@ public final class MainActivity extends Activity {
 
     private String serverUrl = "";
     private String activeSource = "";
-    private String lastRevision = "";
+    private final ServerSync sync = new ServerSync();
+    private boolean started;
+    private int session;
+    private int heartbeatId;
     private String heartbeatUrl = "";
     private String eventsUrl = "";
     private String appVersion = "1.0.0";
@@ -72,10 +75,8 @@ public final class MainActivity extends Activity {
     private long lastRefreshFinished;
     private long lastBackPressed;
     private boolean refreshFailed;
-    private boolean loading;
     private boolean reportRefresh;
     private boolean otaDownloading;
-    private int requestId;
 
     private final StringBuilder digitBuffer = new StringBuilder();
 
@@ -344,6 +345,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        started = true;
         playerController.open();
         timeOverlay.start();
         handler.postDelayed(refreshClock, 60_000);
@@ -374,6 +376,9 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        started = false;
+        session++;
+        heartbeatId++;
         handler.removeCallbacks(refreshClock);
         handler.removeCallbacks(heartbeatTick);
         stopEventStream();
@@ -385,6 +390,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        sync.reset();
         handler.removeCallbacksAndMessages(null);
         stopEventStream();
         if (webConfigServer != null) webConfigServer.stop();
@@ -432,7 +438,6 @@ public final class MainActivity extends Activity {
                     prefs.setServerUrl(baseUrl);
                     prefs.setDeviceName(res.deviceName);
                     prefs.savePolicy(res.policy);
-                    lastRevision = res.revision;
                     applyRemotePolicy(res.policy, false);
                     pairingView.close();
                     if (timeOverlay != null) timeOverlay.setSuppressed(false);
@@ -449,13 +454,23 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void resetServerSession() {
+        session++;
+        heartbeatId++;
+        handler.removeCallbacks(heartbeatTick);
+        stopEventStream();
+        sync.reset();
+        pendingUpdate = null;
+        eventsUrl = "";
+        heartbeatUrl = "";
+    }
+
     private void activateServer(String baseUrl) {
+        resetServerSession();
         serverUrl = baseUrl;
         prefs.setServerUrl(baseUrl);
         eventsUrl = baseUrl + "/tv/events";
         heartbeatUrl = baseUrl + "/tv/heartbeat";
-        requestId++;
-        loading = false;
         playlist = null;
         playing = null;
         playingLine = null;
@@ -469,12 +484,19 @@ public final class MainActivity extends Activity {
         final String base = serverUrl;
         final String cid = prefs.clientId();
         final String cacheKey = "tvlab:" + base + ":" + cid;
-        final int id = ++requestId;
-        loading = true;
+        final int id = sync.begin(fetchChannels);
+        if (id == 0) return;
+        final Playlist existing = playlist;
         if (playlist == null) showStatus("正在连接 TVLab 管理台…");
 
         netPool.execute(() -> {
-            Playlist latest = readCache ? cache.read(cacheKey) : playlist;
+            Playlist latest = existing;
+            if (readCache) {
+                synchronized (cache) {
+                    if (!sync.current(id)) return;
+                    latest = cache.read(cacheKey);
+                }
+            }
             if (readCache && latest != null) {
                 publishCatalogue(id, latest);
             }
@@ -484,25 +506,26 @@ public final class MainActivity extends Activity {
                 if (fetchChannels || latest == null) {
                     TvLabClient.BootstrapResult boot = TvLabClient.fetchBootstrap(base, cid);
                     if (boot.epgJsonUrl != null && !boot.epgJsonUrl.isEmpty()) epgJsonEndpoint = boot.epgJsonUrl;
-                    if (boot.eventsUrl != null && !boot.eventsUrl.isEmpty()) eventsUrl = boot.eventsUrl;
-                    if (boot.heartbeatUrl != null && !boot.heartbeatUrl.isEmpty()) heartbeatUrl = boot.heartbeatUrl;
-                    lastRevision = boot.revision;
-                    if (latest != null && !latest.guide.isEmpty()) {
+                    if (!sync.current(id)) return;
+                    if (!boot.playlist.channels.isEmpty() && latest != null && !latest.guide.isEmpty()) {
                         boot.playlist.guide.putAll(latest.guide);
                     }
                     latest = boot.playlist;
                     final TvPolicy nextPolicy = boot.policy;
                     final TvLabClient.ApkInfo apkInfo = boot.apk;
                     handler.post(() -> {
-                        if (isDestroyed() || id != requestId) return;
+                        if (isDestroyed() || !sync.current(id)) return;
+                        if (boot.eventsUrl != null && !boot.eventsUrl.isEmpty()) eventsUrl = boot.eventsUrl;
+                        if (boot.heartbeatUrl != null && !boot.heartbeatUrl.isEmpty()) heartbeatUrl = boot.heartbeatUrl;
                         prefs.savePolicy(nextPolicy);
                         applyRemotePolicy(nextPolicy, true);
                         handleApkInfo(apkInfo, false);
+                        applyCatalogue(boot.playlist);
+                        sync.applied(id, boot.revision);
                     });
-                    publishCatalogue(id, latest);
-                    cache.write(cacheKey, latest);
+                    saveServerCache(id, cacheKey, latest);
                 }
-                if (fetchEpg && latest != null) {
+                if (fetchEpg && latest != null && !latest.channels.isEmpty() && sync.current(id)) {
                     try {
                         Map<String, List<Playlist.Programme>> epgMap = TvLabClient.fetchEpgJson(epgJsonEndpoint);
                         if (!epgMap.isEmpty()) {
@@ -512,7 +535,7 @@ public final class MainActivity extends Activity {
                             updated.guide.putAll(epgMap);
                             latest = updated;
                             publishCatalogue(id, latest);
-                            cache.write(cacheKey, latest);
+                            saveServerCache(id, cacheKey, latest);
                         }
                     } catch (Exception epgErr) {
                         Log.w("TVLabSync", "EPG JSON fetch failed", epgErr);
@@ -525,8 +548,7 @@ public final class MainActivity extends Activity {
 
             final boolean isFailed = failed;
             handler.post(() -> {
-                if (isDestroyed() || id != requestId) return;
-                loading = false;
+                if (isDestroyed() || !sync.current(id)) return;
                 lastRefreshFinished = SystemClock.elapsedRealtime();
                 refreshFailed = isFailed;
                 if (playlist == null) {
@@ -538,19 +560,31 @@ public final class MainActivity extends Activity {
                     reportRefresh = false;
                     Toast.makeText(this, isFailed ? "同步失败，请检查网络" : "频道与 EPG 已同步", Toast.LENGTH_SHORT).show();
                 }
-                scheduleHeartbeatSoon();
+                boolean refreshEpg = sync.finish(id);
+                if (isFailed) scheduleHeartbeat(HEARTBEAT_INTERVAL_MS);
+                else scheduleHeartbeatSoon();
+                if (refreshEpg && playlist != null && !playlist.channels.isEmpty()) syncFromServer(false, true, false);
             });
         });
     }
 
+    private void saveServerCache(int id, String key, Playlist latest) {
+        synchronized (cache) {
+            if (!sync.current(id)) return;
+            if (latest.channels.isEmpty()) cache.clear();
+            else cache.write(key, latest);
+        }
+    }
+
     private void startEventStream() {
         stopEventStream();
-        if (serverUrl.isEmpty()) return;
+        if (!started || serverUrl.isEmpty()) return;
+        final int generation = session;
         String url = (eventsUrl != null && !eventsUrl.isEmpty()) ? eventsUrl : (serverUrl + "/tv/events");
         eventStream = new TvLabClient.EventStream(url, (type, rev) -> handler.post(() -> {
-            if (isDestroyed() || serverUrl.isEmpty()) return;
+            if (!started || isDestroyed() || generation != session) return;
             if ("hello".equals(type)) {
-                if (!rev.isEmpty() && !rev.equals(lastRevision) && !lastRevision.isEmpty()) {
+                if (sync.needsChannels(rev)) {
                     syncFromServer(true, true, false);
                 }
                 return;
@@ -574,13 +608,19 @@ public final class MainActivity extends Activity {
     }
 
     private void scheduleHeartbeatSoon() {
+        scheduleHeartbeat(500L);
+    }
+
+    private void scheduleHeartbeat(long delay) {
         handler.removeCallbacks(heartbeatTick);
-        if (!serverUrl.isEmpty()) handler.postDelayed(heartbeatTick, 500L);
+        if (started && !serverUrl.isEmpty()) handler.postDelayed(heartbeatTick, delay);
     }
 
     private void sendHeartbeatAsync() {
         handler.removeCallbacks(heartbeatTick);
-        if (serverUrl.isEmpty() || isDestroyed()) return;
+        if (!started || serverUrl.isEmpty() || isDestroyed()) return;
+        final int tick = ++heartbeatId;
+        final int generation = sync.requestId();
         final String url = (heartbeatUrl != null && !heartbeatUrl.isEmpty()) ? heartbeatUrl : (serverUrl + "/tv/heartbeat");
         final String cid = prefs.clientId();
         final String devName = prefs.deviceName().isEmpty() ? (Build.MODEL != null ? Build.MODEL : "TVLab TV") : prefs.deviceName();
@@ -592,11 +632,11 @@ public final class MainActivity extends Activity {
             try {
                 TvLabClient.HeartbeatResult res = TvLabClient.sendHeartbeat(url, cid, devName, model.trim(), appVersion, ch, ln);
                 handler.post(() -> {
-                    if (isDestroyed()) return;
+                    if (!started || isDestroyed() || tick != heartbeatId || !sync.current(generation)) return;
+                    if (sync.loading()) return;
                     prefs.savePolicy(res.policy);
                     applyRemotePolicy(res.policy, true);
-                    if (!res.revision.isEmpty() && !res.revision.equals(lastRevision) && !loading) {
-                        lastRevision = res.revision;
+                    if (sync.needsChannels(res.revision)) {
                         syncFromServer(true, true, false);
                     }
                     if (!res.apkVersion.isEmpty() && OtaUpdater.isNewerVersion(res.apkVersion, appVersion)
@@ -606,7 +646,9 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception ignored) {
             } finally {
-                handler.postDelayed(heartbeatTick, HEARTBEAT_INTERVAL_MS);
+                handler.post(() -> {
+                    if (started && tick == heartbeatId) scheduleHeartbeat(HEARTBEAT_INTERVAL_MS);
+                });
             }
         });
     }
@@ -634,11 +676,12 @@ public final class MainActivity extends Activity {
             return;
         }
         final String base = serverUrl;
+        final int generation = session;
         netPool.execute(() -> {
             try {
                 TvLabClient.ApkInfo info = TvLabClient.fetchHostedApk(base);
                 handler.post(() -> {
-                    if (!isDestroyed()) handleApkInfo(info, userInitiated);
+                    if (!isDestroyed() && started && generation == session) handleApkInfo(info, userInitiated);
                 });
             } catch (Exception err) {
                 if (userInitiated) {
@@ -761,9 +804,8 @@ public final class MainActivity extends Activity {
     // ==================== 独立 M3U 兼容模式 ====================
 
     private void refreshLegacyM3U(boolean refreshList, boolean refreshGuide, boolean readCache) {
-        if (loading || activeSource.isEmpty()) return;
-        loading = true;
-        int id = ++requestId;
+        if (sync.loading() || activeSource.isEmpty()) return;
+        int id = sync.begin(true);
         String source = activeSource;
         Playlist existing = playlist;
         if (existing == null) showStatus("正在加载直播源…");
@@ -774,8 +816,8 @@ public final class MainActivity extends Activity {
 
             @Override public void onComplete(String result, boolean failed) {
                 handler.post(() -> {
-                    if (isDestroyed() || id != requestId) return;
-                    loading = false;
+                    if (isDestroyed() || !sync.current(id)) return;
+                    sync.finish(id);
                     lastRefreshFinished = SystemClock.elapsedRealtime();
                     refreshFailed = failed;
                     if (playlist == null) showStatus("直播源读取失败");
@@ -793,14 +835,12 @@ public final class MainActivity extends Activity {
     }
 
     private void activateLegacySource(String source, boolean forceRefresh) {
+        if (serverUrl.isEmpty() && source.equals(activeSource) && playlist != null && !forceRefresh) return;
+        resetServerSession();
         serverUrl = "";
         prefs.setServerUrl("");
-        stopEventStream();
         prefs.setActiveSource(source);
-        if (source.equals(activeSource) && playlist != null && !forceRefresh) return;
         activeSource = source;
-        requestId++;
-        loading = false;
         reportRefresh = false;
         lastRefreshFinished = 0;
         refreshFailed = false;
@@ -849,35 +889,53 @@ public final class MainActivity extends Activity {
 
     private void publishCatalogue(int id, Playlist loaded) {
         handler.post(() -> {
-            if (isDestroyed() || id != requestId || loaded == null || loaded.channels.isEmpty()) return;
-            String previous = playingLine == null ? prefs.lastChannelUrl() : playingLine.url;
-            Playlist.Channel channel = loaded.channels.get(0);
-            Playlist.Line line = channel.lines.get(prefs.rememberedLineIndex(channel));
-            for (Playlist.Channel entry : loaded.channels) {
-                for (Playlist.Line candidate : entry.lines) {
-                    if (previous.equals(candidate.url)) {
-                        channel = entry;
-                        line = candidate;
-                    }
+            if (!isDestroyed() && sync.current(id) && loaded != null) applyCatalogue(loaded);
+        });
+    }
+
+    private void applyCatalogue(Playlist loaded) {
+        if (loaded.channels.isEmpty()) {
+            playerController.stop();
+            playing = null;
+            playingLine = null;
+            playlist = loaded;
+            hideInfo.run();
+            drawer.close();
+            drawer.updateData(playlist, null, prefs.favorites());
+            refreshControlPanel();
+            showStatus("暂无可播频道，请检查管理台的频道与可见分组");
+            return;
+        }
+        String previous = playingLine == null ? prefs.lastChannelUrl() : playingLine.url;
+        Playlist.Channel channel = loaded.channels.get(0);
+        Playlist.Line line = channel.lines.get(prefs.rememberedLineIndex(channel));
+        matchingLine: for (Playlist.Channel entry : loaded.channels) {
+            for (Playlist.Line candidate : entry.lines) {
+                if (previous.equals(candidate.url)) {
+                    channel = entry;
+                    line = candidate;
+                    if (playing != null && !playing.serverId.isEmpty() && playing.serverId.equals(entry.serverId)) break matchingLine;
                 }
             }
-            playlist = loaded;
-            if (playingLine == null || !playingLine.url.equals(line.url)) {
-                tune(channel, line, false);
-            } else {
-                playing = channel;
-                playingLine = line;
-                if (infoBar.isVisible()) renderInfo();
-            }
-            drawer.updateData(playlist, playing, prefs.favorites());
-        });
+        }
+        playlist = loaded;
+        if (playingLine == null || !playingLine.url.equals(line.url)) {
+            tune(channel, line, false);
+        } else {
+            playerController.updatePlayingChannel(channel, line);
+            playing = channel;
+            playingLine = line;
+            if (infoBar.isVisible()) renderInfo();
+            refreshControlPanel();
+        }
+        drawer.updateData(playlist, playing, prefs.favorites());
     }
 
     private void checkRefresh() {
         long now = SystemClock.elapsedRealtime();
         if (!serverUrl.isEmpty()) {
             // 服务端模式有 SSE + 心跳兜底，每 3 小时静默兜底同步一次 EPG
-            if (now - lastRefreshFinished >= 3L * 3_600_000L && !loading) {
+            if (now - lastRefreshFinished >= 3L * 3_600_000L && !sync.loading()) {
                 syncFromServer(false, true, false);
             }
         } else {

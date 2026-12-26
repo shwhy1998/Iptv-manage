@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.util.Log;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -54,9 +56,71 @@ final class OtaUpdater {
         return out;
     }
 
+    static long parseContentLength(String header, long fallback) {
+        if (header != null) {
+            String clean = header.trim();
+            if (!clean.isEmpty()) {
+                try {
+                    long parsed = Long.parseLong(clean);
+                    if (parsed > 0L) return parsed;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return Math.max(0L, fallback);
+    }
+
+    static boolean useContentUri(int sdkInt) {
+        return sdkInt >= Build.VERSION_CODES.N;
+    }
+
+    static File resolveWritableOtaDir(File externalCacheDir, File internalCacheDir, boolean preferExternal) {
+        if (preferExternal && externalCacheDir != null) {
+            File extOta = new File(externalCacheDir, "ota");
+            if (canWriteDir(extOta)) return extOta;
+        }
+        File intOta = new File(internalCacheDir, "ota");
+        if (!intOta.exists()) intOta.mkdirs();
+        return intOta;
+    }
+
+    private static boolean canWriteDir(File dir) {
+        if (!(dir.isDirectory() || dir.mkdirs())) return false;
+        File probe = new File(dir, ".write-test");
+        try (FileOutputStream out = new FileOutputStream(probe)) {
+            out.write(1);
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        } finally {
+            if (probe.exists()) probe.delete();
+        }
+    }
+
+    private static File resolveOtaDir(Context ctx) {
+        boolean preferExternal = !useContentUri(Build.VERSION.SDK_INT);
+        File extCache = (preferExternal && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState()))
+            ? ctx.getExternalCacheDir()
+            : null;
+        return resolveWritableOtaDir(extCache, ctx.getCacheDir(), preferExternal);
+    }
+
+    private static void ensureReadableForLegacyInstaller(Context ctx, File apkFile) {
+        apkFile.setReadable(true, false);
+        File parent = apkFile.getParentFile();
+        if (parent != null) {
+            parent.setReadable(true, false);
+            parent.setExecutable(true, false);
+            File cacheDir = ctx.getCacheDir();
+            if (cacheDir != null && cacheDir.equals(parent.getParentFile())) {
+                cacheDir.setExecutable(true, false);
+            }
+        }
+    }
+
     static void downloadAndVerify(Context ctx, TvLabClient.ApkInfo apk, Listener listener) {
         Thread t = new Thread(() -> {
-            File dir = new File(ctx.getCacheDir(), "ota");
+            File dir = resolveOtaDir(ctx);
             if (!dir.exists()) dir.mkdirs();
             File tmp = new File(dir, "tvlab-update.apk.tmp");
             File target = new File(dir, "tvlab-update.apk");
@@ -70,8 +134,7 @@ final class OtaUpdater {
                     listener.onError("下载失败：HTTP " + code);
                     return;
                 }
-                long total = conn.getContentLengthLong();
-                if (total <= 0) total = apk.size;
+                long total = parseContentLength(conn.getHeaderField("Content-Length"), apk.size);
                 MessageDigest md = MessageDigest.getInstance("SHA-256");
                 long downloaded = 0;
                 int lastPct = -1;
@@ -104,8 +167,12 @@ final class OtaUpdater {
                     listener.onError("写入安装包缓存失败");
                     return;
                 }
+                if (!useContentUri(Build.VERSION.SDK_INT)) {
+                    ensureReadableForLegacyInstaller(ctx, target);
+                }
                 listener.onReady(target);
             } catch (Exception e) {
+                Log.w("TVLabOta", "OTA download failed", e);
                 tmp.delete();
                 listener.onError("下载安装包失败：" + e.getMessage());
             } finally {
@@ -117,10 +184,17 @@ final class OtaUpdater {
     }
 
     static void promptInstall(Context ctx, File apkFile) {
-        Uri uri = OtaFileProvider.uriForApk(ctx.getPackageName());
         Intent intent = new Intent(Intent.ACTION_VIEW);
+        Uri uri;
+        if (useContentUri(Build.VERSION.SDK_INT)) {
+            uri = OtaFileProvider.uriForApk(ctx.getPackageName());
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } else {
+            ensureReadableForLegacyInstaller(ctx, apkFile);
+            uri = Uri.fromFile(apkFile);
+        }
         intent.setDataAndType(uri, "application/vnd.android.package-archive");
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ctx.startActivity(intent);
     }
 

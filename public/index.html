@@ -3,57 +3,87 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f1f5f9">
   <title>TVLab</title>
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
+  <script>
+    (function () {
+      var mode = localStorage.getItem('tvlab-theme');
+      if (mode !== 'light' && mode !== 'dark') mode = 'auto';
+      var resolved = mode === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : mode;
+      document.documentElement.dataset.theme = resolved;
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.content = resolved === 'dark' ? '#131821' : '#f1f5f9';
+    })();
+  </script>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <button class="brand" data-page="overview" type="button">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 34 34" width="34" height="34" fill="none">
-            <rect x="1.5" y="1.5" width="31" height="31" rx="9.5" fill="#1b221c" stroke="rgba(124,197,104,0.5)" stroke-width="1.5"/>
-            <rect x="7.5" y="11" width="19" height="13" rx="3" stroke="#8fd47e" stroke-width="1.9"/>
-            <path d="M13.5 7.5L17 11L20.5 7.5" stroke="#8fd47e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M15 14.8L20 17.5L15 20.2V14.8Z" fill="#8fd47e"/>
-          </svg>
-        </span>
-        <span class="brand-name">TVLab</span>
-      </button>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="侧边栏">
+      <div class="sidebar-head">
+        <button class="brand" data-page="overview" type="button">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+              <defs>
+                <linearGradient id="tvlabSideBg" x1="4" y1="0" x2="28" y2="32" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#119795"/>
+                  <stop offset="100%" stop-color="#0a5455"/>
+                </linearGradient>
+              </defs>
+              <rect width="32" height="32" rx="7.6" fill="url(#tvlabSideBg)"/>
+              <rect x="0.4" y="0.4" width="31.2" height="31.2" rx="7.2" stroke="rgba(94,234,212,0.38)" stroke-width="0.8"/>
+              <path d="M12.1 6.9 16 10.7 19.9 6.9" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              <rect x="6.5" y="10.7" width="19" height="14.1" rx="3.2" stroke="#fff" stroke-width="2"/>
+              <path d="M14.3 14.9 19.25 17.75 14.3 20.6 Z" fill="#5eead4"/>
+            </svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">TVLab</span>
+            <span class="ver-tag mono" id="ver-text">TVLab</span>
+          </span>
+        </button>
+      </div>
 
-      <nav class="top-nav" aria-label="主导航">
-        <button type="button" class="top-nav-item" data-page="overview" aria-current="page">
-          <span data-ico="grid"></span>
-          <span>概览</span>
+      <nav class="side-nav" aria-label="主导航">
+        <button type="button" class="nav-item" data-page="overview" aria-current="page">
+          <span class="nav-ico" data-ico="grid"></span>
+          <span class="nav-label">概览</span>
         </button>
-        <button type="button" class="top-nav-item" data-page="channels">
-          <span data-ico="tv"></span>
-          <span>频道</span>
+        <button type="button" class="nav-item" data-page="channels">
+          <span class="nav-ico" data-ico="tv"></span>
+          <span class="nav-label">频道</span>
         </button>
-        <button type="button" class="top-nav-item" data-page="devices">
-          <span data-ico="monitor"></span>
-          <span>设备</span>
+        <button type="button" class="nav-item" data-page="devices">
+          <span class="nav-ico" data-ico="monitor"></span>
+          <span class="nav-label">设备</span>
         </button>
-        <button type="button" class="top-nav-item" data-page="settings">
-          <span data-ico="sliders"></span>
-          <span>设置</span>
+        <button type="button" class="nav-item" data-page="settings">
+          <span class="nav-ico" data-ico="sliders"></span>
+          <span class="nav-label">设置</span>
         </button>
       </nav>
 
-      <div class="topbar-meta">
-        <span class="ver-tag mono" id="ver-text">v1.0.0</span>
+      <div class="theme-switch" role="group" aria-label="界面主题">
+        <button type="button" data-action="set-theme" data-value="auto" aria-pressed="true" title="跟随系统"><span data-ico="monitor"></span><span>自动</span></button>
+        <button type="button" data-action="set-theme" data-value="light" aria-pressed="false" title="浅色模式"><span data-ico="sun"></span><span>浅色</span></button>
+        <button type="button" data-action="set-theme" data-value="dark" aria-pressed="false" title="深色模式"><span data-ico="moon"></span><span>深色</span></button>
+      </div>
+
+      <div class="sidebar-pulse" id="sidebar-pulse"></div>
+    </aside>
+
+    <div class="shell-main">
+      <header class="topbar" id="topbar"></header>
+      <div class="workspace">
+        <main id="main"></main>
       </div>
     </div>
-  </header>
-
-  <div class="workspace">
-    <main id="main"></main>
   </div>
 
   <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
-  <aside class="drawer" id="drawer" aria-hidden="true"></aside>
+  <aside class="drawer" id="drawer" inert aria-hidden="true"></aside>
 
   <div class="floating-bulk" id="floating-bulk" hidden></div>
   <dialog id="modal" aria-labelledby="modal-title"></dialog>

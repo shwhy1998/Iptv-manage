@@ -16,6 +16,7 @@ on:
       - '!fnos/README.md'
       - 'tvplayer/**'
       - '.github/workflows/release.yml'
+      - '.github/release*.mjs'
       - '.gitattributes'
   pull_request:
     branches: [main]
@@ -32,113 +33,36 @@ on:
       - '!fnos/README.md'
       - 'tvplayer/**'
       - '.github/workflows/release.yml'
+      - '.github/release*.mjs'
       - '.gitattributes'
   workflow_dispatch:
 
 permissions:
-  contents: write
-
-concurrency:
-  group: tvlab-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  contents: read
 
 jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
-      promote: ${{ steps.check.outputs.promote }}
-      skip: ${{ steps.check.outputs.skip }}
       version: ${{ steps.check.outputs.version }}
-      tag: ${{ steps.check.outputs.tag }}
+      publish: ${{ steps.check.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-      - name: Determine build, promote, or skip
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test .github/release.test.mjs
+      - name: Validate version and select build mode
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          VERSION="$(tr -d '\r\n ' < VERSION)"
-          TAG="v${VERSION}"
-          FPK="TVLab-${VERSION}-fnOS.fpk"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-
-          if [[ "${{ github.event_name }}" != "pull_request" && "${{ github.ref }}" == "refs/heads/main" ]]; then
-            if rel_json="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,assets 2>/dev/null)"; then
-              has_all_assets="$(jq -r --arg fpk "$FPK" '
-                (.assets | map(.name) |
-                  (index($fpk) != null and index("TVLab-TV.apk") != null and index("checksums.txt") != null))
-              ' <<< "$rel_json")"
-              if [[ "$has_all_assets" == "true" ]] && \
-                 git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null 2>&1 && \
-                 git diff --quiet "refs/tags/${TAG}" HEAD -- VERSION go.mod assets.go cmd internal public logo fnos tvplayer .gitattributes ':(exclude)fnos/README.md'; then
-                is_pre="$(jq -r '.isPrerelease' <<< "$rel_json")"
-                is_draft="$(jq -r '.isDraft' <<< "$rel_json")"
-                if [[ "$is_draft" == "false" && "$is_pre" == "false" ]]; then
-                  echo "promote=false" >> "$GITHUB_OUTPUT"
-                  echo "skip=true" >> "$GITHUB_OUTPUT"
-                  echo "Release ${TAG} is already published with zero source diff; skipping build."
-                  exit 0
-                fi
-                if [[ "$is_draft" == "false" && "$is_pre" == "true" ]]; then
-                  echo "promote=true" >> "$GITHUB_OUTPUT"
-                  echo "Found verified pre-release ${TAG} with zero source diff; promoting without rebuild."
-                  exit 0
-                fi
-              fi
-            fi
-          fi
-          echo "promote=false" >> "$GITHUB_OUTPUT"
-
-  promote:
-    needs: plan
-    if: needs.plan.outputs.promote == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Promote pre-release to stable
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
-          git tag -f "$TAG" HEAD
-          git push origin "refs/tags/${TAG}" --force
-
-          notes="$RUNNER_TEMP/promote-notes.md"
-          extracted=""
-          if [[ -f CHANGELOG.md ]]; then
-            extracted="$(tr -d '\r' < CHANGELOG.md | awk -v h="## ${TAG}" '
-              index($0, h " ") == 1 || $0 == h { flag=1; next }
-              /^## / && flag { exit }
-              flag { print }
-            ' | sed '/./,$!d')"
-          fi
-          if [[ -n "$extracted" ]]; then
-            printf '%s\n' "$extracted" > "$notes"
-          else
-            previous="$(git describe --first-parent --tags --match 'v[0-9]*' --exclude "$TAG" --abbrev=0 HEAD^ 2>/dev/null || true)"
-            range="${previous:+${previous}..}HEAD"
-            {
-              printf '## 本版改动\n\n'
-              git log --no-merges --format='- %s (%h)' "$range" -- . ':(exclude)logo/**'
-            } > "$notes"
-          fi
-
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --prerelease=false --latest \
-            --title "TVLab ${TAG}" --notes-file "$notes"
+        run: node .github/release.mjs plan
 
   build-fnos:
     needs: plan
-    if: needs.plan.outputs.promote != 'true' && needs.plan.outputs.skip != 'true'
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -185,7 +109,7 @@ jobs:
 
   build-tv:
     needs: plan
-    if: needs.plan.outputs.promote != 'true' && needs.plan.outputs.skip != 'true'
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -212,32 +136,23 @@ jobs:
           VC=$((100 + GITHUB_RUN_NUMBER))
           ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease -PciVersionCode="$VC"
       - name: Sign and verify APK
+        if: needs.plan.outputs.publish == 'true'
         env:
           APK_KEYSTORE: ${{ secrets.APK_KEYSTORE }}
           APK_KEYSTORE_PASSWORD: ${{ secrets.APK_KEYSTORE_PASSWORD }}
         run: |
           signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           unsigned="app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [ -n "$APK_KEYSTORE" ] && [ -n "$APK_KEYSTORE_PASSWORD" ]; then
-            key="$RUNNER_TEMP/tvlab-tv.p12"
-            trap 'rm -f "$key"' EXIT
-            printf '%s' "$APK_KEYSTORE" | base64 --decode > "$key"
-            "$signer" sign --ks "$key" --ks-type PKCS12 --ks-key-alias tvlab-tv \
-              --ks-pass env:APK_KEYSTORE_PASSWORD --out TVLab-TV.apk "$unsigned"
-          else
-            echo "::notice::未配置 APK_KEYSTORE，使用临时自签名证书打包 TVLab-TV.apk"
-            key="$RUNNER_TEMP/dev-release.jks"
-            trap 'rm -f "$key"' EXIT
-            keytool -genkeypair -v -keystore "$key" -storetype PKCS12 \
-              -keyalg RSA -keysize 2048 -validity 3650 \
-              -alias tvlab-dev -storepass tvlabtv -keypass tvlabtv \
-              -dname "CN=TVLab TV, O=TVLab, C=CN"
-            "$signer" sign --ks "$key" --ks-type PKCS12 --ks-key-alias tvlab-dev \
-              --ks-pass pass:tvlabtv --out TVLab-TV.apk "$unsigned"
-          fi
+          : "${APK_KEYSTORE:?Missing fixed APK signing key}" "${APK_KEYSTORE_PASSWORD:?Missing APK signing password}"
+          key="$RUNNER_TEMP/tvlab-tv.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$APK_KEYSTORE" | base64 --decode > "$key"
+          "$signer" sign --ks "$key" --ks-type PKCS12 --ks-key-alias tvlab-tv \
+            --ks-pass env:APK_KEYSTORE_PASSWORD --out TVLab-TV.apk "$unsigned"
           "$signer" verify --print-certs TVLab-TV.apk
           sha256sum TVLab-TV.apk > TVLab-TV.apk.sha256
       - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.publish == 'true'
         with:
           name: tvlab-tv-apk
           path: |
@@ -246,14 +161,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Only writes share this lock. A promotion can never fall through to building.
   publish:
     needs: [plan, build-fnos, build-tv]
-    if: needs.plan.outputs.promote != 'true' && needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    if: needs.plan.outputs.publish == 'true' && github.ref == 'refs/heads/dev'
+    permissions:
+      contents: write
+    concurrency:
+      group: tvlab-release-writer
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/download-artifact@v4
         with:
           name: tvlab-fnos-fpk
@@ -262,77 +186,28 @@ jobs:
         with:
           name: tvlab-tv-apk
           path: release-assets
-      - name: Publish unified Release (dev pre-release or main stable)
+      - name: Publish dev pre-release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
-          FPK="release-assets/TVLab-${VERSION}-fnOS.fpk"
-          APK="release-assets/TVLab-TV.apk"
-          SUMS="release-assets/checksums.txt"
-          (cd release-assets && sha256sum "TVLab-${VERSION}-fnOS.fpk" "TVLab-TV.apk" > checksums.txt)
-          ASSETS=("$FPK" "$APK" "$SUMS")
+        run: node .github/release.mjs publish
 
-          notes="$RUNNER_TEMP/release-notes.md"
-          extracted=""
-          if [[ -f CHANGELOG.md ]]; then
-            extracted="$(tr -d '\r' < CHANGELOG.md | awk -v h="## ${TAG}" '
-              index($0, h " ") == 1 || $0 == h { flag=1; next }
-              /^## / && flag { exit }
-              flag { print }
-            ' | sed '/./,$!d')"
-          fi
-
-          if [[ "${{ github.ref }}" == "refs/heads/dev" ]]; then
-            if existing="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft 2>/dev/null)"; then
-              if jq -e '(.isPrerelease | not) and (.isDraft | not)' <<< "$existing" >/dev/null; then
-                echo "Stable release ${TAG} already exists; skipping pre-release publish until VERSION is bumped."
-                exit 0
-              fi
-            fi
-            short_sha="$(git rev-parse --short HEAD)"
-            title="TVLab ${TAG}（预发布）"
-            {
-              echo "> 预发布测试包（\`${short_sha}\`），包含飞牛 \`.fpk\` 与电视端 \`.apk\`，真机验证通过后合入 \`main\` 将直接转正。"
-              echo ""
-              if [[ -n "$extracted" ]]; then
-                printf '%s\n' "$extracted"
-              else
-                git log -n 10 --no-merges --format='- %s (`%h`)'
-              fi
-            } > "$notes"
-            git tag -f "$TAG" HEAD
-            git push origin "refs/tags/${TAG}" --force
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              for asset in $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
-                gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" -y || true
-              done
-              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$notes" --prerelease
-              gh release upload "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-            else
-              gh release create "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$notes" --prerelease
-            fi
-          else
-            title="TVLab ${TAG}"
-            if [[ -n "$extracted" ]]; then
-              printf '%s\n' "$extracted" > "$notes"
-            else
-              {
-                printf '## 本版改动\n\n'
-                git log -n 10 --no-merges --format='- %s (%h)'
-              } > "$notes"
-            fi
-            git tag -f "$TAG" HEAD
-            git push origin "refs/tags/${TAG}" --force
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              for asset in $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
-                gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" -y || true
-              done
-              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$notes" --prerelease=false --latest
-              gh release upload "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-            else
-              gh release create "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$notes" --latest
-            fi
-          fi
+  promote:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    concurrency:
+      group: tvlab-release-writer
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Promote verified pre-release without rebuilding or moving its tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/release.mjs promote
