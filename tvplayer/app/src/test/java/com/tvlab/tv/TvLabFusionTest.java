@@ -196,5 +196,29 @@ public class TvLabFusionTest {
         assertTrue("OtaUpdater.java should exist", src.isFile());
         String code = new String(java.nio.file.Files.readAllBytes(src.toPath()), java.nio.charset.StandardCharsets.UTF_8);
         assertFalse("OtaUpdater must not call API 24+ getContentLengthLong()", code.contains("getContentLengthLong"));
+
+        java.io.File tmpRoot = java.nio.file.Files.createTempDirectory("tvlab-ota-dir-").toFile();
+        try {
+            java.io.File badExt = new java.io.File(tmpRoot, "unwritable-ext");
+            assertTrue(badExt.createNewFile());
+            java.io.File intCache = new java.io.File(tmpRoot, "internal-cache");
+            java.io.File chosen = OtaUpdater.resolveWritableOtaDir(badExt, intCache, true);
+            assertEquals(new java.io.File(intCache, "ota"), chosen);
+            assertTrue("fallback internal ota dir should be created", chosen.isDirectory());
+
+            java.io.File goodExt = new java.io.File(tmpRoot, "good-ext");
+            java.io.File api24Chosen = OtaUpdater.resolveWritableOtaDir(goodExt, intCache, false);
+            assertEquals(new java.io.File(intCache, "ota"), api24Chosen);
+            assertFalse("API 24+ must not touch external cache dir", new java.io.File(goodExt, "ota").exists());
+        } finally {
+            for (java.io.File f : new java.io.File[]{
+                new java.io.File(tmpRoot, "internal-cache/ota"),
+                new java.io.File(tmpRoot, "internal-cache"),
+                new java.io.File(tmpRoot, "unwritable-ext"),
+                tmpRoot
+            }) {
+                f.delete();
+            }
+        }
     }
 }

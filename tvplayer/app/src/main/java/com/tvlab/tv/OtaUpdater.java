@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.util.Log;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -73,13 +74,35 @@ final class OtaUpdater {
         return sdkInt >= Build.VERSION_CODES.N;
     }
 
-    private static File resolveOtaDir(Context ctx) {
-        if (!useContentUri(Build.VERSION.SDK_INT)
-            && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) {
-            File extCache = ctx.getExternalCacheDir();
-            if (extCache != null) return new File(extCache, "ota");
+    static File resolveWritableOtaDir(File externalCacheDir, File internalCacheDir, boolean preferExternal) {
+        if (preferExternal && externalCacheDir != null) {
+            File extOta = new File(externalCacheDir, "ota");
+            if (canWriteDir(extOta)) return extOta;
         }
-        return new File(ctx.getCacheDir(), "ota");
+        File intOta = new File(internalCacheDir, "ota");
+        if (!intOta.exists()) intOta.mkdirs();
+        return intOta;
+    }
+
+    private static boolean canWriteDir(File dir) {
+        if (!(dir.isDirectory() || dir.mkdirs())) return false;
+        File probe = new File(dir, ".write-test");
+        try (FileOutputStream out = new FileOutputStream(probe)) {
+            out.write(1);
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        } finally {
+            if (probe.exists()) probe.delete();
+        }
+    }
+
+    private static File resolveOtaDir(Context ctx) {
+        boolean preferExternal = !useContentUri(Build.VERSION.SDK_INT);
+        File extCache = (preferExternal && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState()))
+            ? ctx.getExternalCacheDir()
+            : null;
+        return resolveWritableOtaDir(extCache, ctx.getCacheDir(), preferExternal);
     }
 
     private static void ensureReadableForLegacyInstaller(Context ctx, File apkFile) {
@@ -149,6 +172,7 @@ final class OtaUpdater {
                 }
                 listener.onReady(target);
             } catch (Exception e) {
+                Log.w("TVLabOta", "OTA download failed", e);
                 tmp.delete();
                 listener.onError("下载安装包失败：" + e.getMessage());
             } finally {
