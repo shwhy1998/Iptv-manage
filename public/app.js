@@ -317,7 +317,11 @@ document.addEventListener('input', e => {
 });
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closeAllSelects();
+  if (e.key !== 'Escape') return;
+  if (activeSelectPortal) {
+    e.preventDefault();
+    closeAllSelects();
+  } else if (!modal.open && drawer.classList.contains('open')) closeDrawer();
 });
 window.addEventListener('resize', () => closeAllSelects());
 document.addEventListener('scroll', e => {
@@ -329,9 +333,22 @@ document.addEventListener('scroll', e => {
 
 function notice(msg, isErr = false) {
   clearTimeout(toastTimer);
+  (modal.open ? modal : document.body).appendChild(toast);
   toast.textContent = msg;
   toast.className = isErr ? 'visible error' : 'visible';
   toastTimer = setTimeout(() => { toast.className = ''; }, isErr ? 5000 : 2800);
+}
+
+function setModalHTML(html) {
+  const keepToast = modal.contains(toast);
+  if (keepToast) document.body.appendChild(toast);
+  modal.innerHTML = html;
+  if (keepToast && modal.open) modal.appendChild(toast);
+}
+
+function isEditingInMain() {
+  const el = document.activeElement;
+  return Boolean(el && main.contains(el) && el.matches('input,textarea,select'));
 }
 
 async function api(path, options) {
@@ -372,6 +389,19 @@ async function uploadLogoFile(file) {
 
 function groupNames(cfg) {
   return [...new Set([...(cfg.groups || []), ...cfg.channels.map(c => c.group)])].filter(Boolean);
+}
+
+function restoreDeviceGroups(cfg) {
+  if (!Array.isArray(cfg?.channels)) throw new Error('备份缺少频道列表');
+  const known = new Set(groupNames(cfg));
+  const missing = new Set();
+  for (const device of cfg.tvDevices || []) {
+    for (const g of device.allowedGroups || []) {
+      if (!known.has(g) && typeof g === 'string' && g.trim()) missing.add(g);
+    }
+  }
+  if (missing.size) cfg.groups = [...known, ...missing];
+  return missing.size;
 }
 
 function sortChannelsByGroup(cfg) {
@@ -508,15 +538,15 @@ function renderFloatingBulk() {
 // ==================== 主页面渲染 ====================
 
 function renderChannelsPage() {
-  const vis = filteredChannels();
-  const title = !groupFilter ? '全部频道' : groupFilter === ':' ? '未分组' : groupFilter.slice(1);
-  const totalLines = vis.reduce((s, c) => s + c.lines.length, 0);
-
   const groups = groupNames(state);
   const counts = new Map();
   for (const c of state.channels) counts.set(c.group || '', (counts.get(c.group || '') || 0) + 1);
   const hasUngrouped = counts.has('');
   if (groupFilter && ![...groups, ...(hasUngrouped ? [''] : [])].includes(groupFilter.slice(1))) groupFilter = '';
+  const vis = filteredChannels();
+  const title = !groupFilter ? '全部频道' : groupFilter === ':' ? '未分组' : groupFilter.slice(1);
+  const totalLines = vis.reduce((s, c) => s + c.lines.length, 0);
+
   const groupItems = [
     ['', '全部', state.channels.length],
     ...groups.map(g => [':' + g, g, counts.get(g) || 0]),
@@ -712,7 +742,7 @@ function renderOverviewPage() {
   const groups = groupNames(state);
   const counts = new Map();
   for (const c of state.channels) counts.set(c.group || '', (counts.get(c.group || '') || 0) + 1);
-  const segPalette = ['#7cc568', '#5ba89b', '#7f95c9', '#c9a66b', '#b8839e', '#8899a6'];
+  const segPalette = ['#3065de', '#0b9989', '#8863d3', '#dd8623', '#d55d84', '#688ba7'];
   const groupSegs = [
     ...groups.map((g, i) => ({ val: ':' + g, name: g, count: counts.get(g) || 0, color: segPalette[i % segPalette.length] })),
     ...(counts.has('') ? [{ val: ':', name: '未分组', count: counts.get(''), color: '#555b61' }] : [])
@@ -857,6 +887,35 @@ function summarizePolicy(pol) {
   return bits.length ? bits.join(' · ') : '跟随电视本地';
 }
 
+// A completed TV pairing updates both the device list and the server's If-Match tag.
+let deviceRefreshId = 0;
+let navSeq = 0;
+async function refreshDeviceState() {
+  if (uploadingApk || pullingRepoApk || page !== 'devices' || modal.open || !drawerBackdrop.hidden) return null;
+  const id = ++deviceRefreshId;
+  const previous = version;
+  const [clients, snap, pair] = await Promise.all([api('/api/clients'), api('/api/state'), api('/api/pairing')]);
+  if (page !== 'devices' || id !== deviceRefreshId || previous !== version || modal.open || !drawerBackdrop.hidden || uploadingApk || pullingRepoApk) return null;
+  const changed = snap.version !== version || pair.code !== pairingInfo?.code ||
+    JSON.stringify(clients.clients || []) !== JSON.stringify(liveClients);
+  liveClients = clients.clients || [];
+  state = snap.state;
+  version = snap.version;
+  pairingInfo = pair;
+  return Boolean(changed);
+}
+
+setInterval(async () => {
+  if (!state || document.hidden || page !== 'devices' || modal.open || !drawerBackdrop.hidden || main.contains(document.activeElement) && document.activeElement.matches('input,textarea,summary') || uploadingApk || pullingRepoApk) return;
+  try {
+    if ((await refreshDeviceState()) === true) {
+      const expanded = main.querySelector('.pair-fallback')?.open;
+      render();
+      if (expanded) main.querySelector('.pair-fallback').open = true;
+    }
+  } catch { /* Keep the last good snapshot during a transient disconnect. */ }
+}, 10000);
+
 function renderDevicesPage() {
   const devices = state.tvDevices || [];
   const origin = bestOrigin();
@@ -985,7 +1044,7 @@ function renderDevicesPage() {
 }
 
 function openEpgSourceModal(src) {
-  modal.innerHTML = `<div class="modal-head">
+  setModalHTML(`<div class="modal-head">
     <h2 id="modal-title">${src ? '编辑 EPG 来源' : '添加 EPG 来源'}</h2>
     <button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button>
   </div>
@@ -1002,7 +1061,7 @@ function openEpgSourceModal(src) {
       <button type="button" class="btn soft" data-close-modal>取消</button>
       <button type="submit" class="btn primary">${src ? '保存修改' : '添加来源'}</button>
     </div>
-  </form>`;
+  </form>`);
   modal.querySelector('#epg-source-modal-form').addEventListener('submit', async e => {
     e.preventDefault();
     const form = e.currentTarget;
@@ -1159,7 +1218,7 @@ function openM3uPreviewModal() {
     const content = previewMode === 'raw'
       ? (previewData?.rawContent || '正在生成…')
       : (previewData?.content || '正在生成…');
-    modal.innerHTML = `<div class="modal-head">
+    setModalHTML(`<div class="modal-head">
       <h2 id="modal-title">实时 M3U 订阅预览</h2>
       <button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button>
     </div>
@@ -1172,7 +1231,7 @@ function openM3uPreviewModal() {
         <button type="button" class="btn sm soft" data-action="copy-text" data-text="${esc(content)}">${ico('copy', 13)} 复制全文</button>
       </div>
       <pre class="code-box mono" style="max-height:48vh;">${esc(content)}</pre>
-    </div>`;
+    </div>`);
     modal.querySelectorAll('[data-m3u-mode]').forEach(b => {
       b.addEventListener('click', () => { previewMode = b.dataset.m3uMode; paint(); });
     });
@@ -1199,9 +1258,11 @@ function openDeviceDrawer(dev) {
     : { id: '', name: '', clientId: '', address: '', allowedGroups: [], policy: structuredClone(basePol) };
   if (!deviceDraft.policy) deviceDraft.policy = structuredClone(basePol);
   renderDeviceDrawer();
+  drawerOpener = document.activeElement;
+  drawer.inert = false;
   drawerBackdrop.hidden = false;
   drawer.setAttribute('aria-hidden', 'false');
-  requestAnimationFrame(() => drawer.classList.add('open'));
+  requestAnimationFrame(() => { if (!drawer.inert) { drawer.classList.add('open'); drawer.querySelector('input:not([type=hidden])')?.focus({ preventScroll: true }); } });
 }
 
 function renderDeviceDrawer() {
@@ -1222,8 +1283,9 @@ function renderDeviceDrawer() {
     </div>
     <label class="field"><span>ADB 地址（仅首次装包用，可留空）</span><input class="input mono" name="dev-addr" value="${esc(deviceDraft.address || '')}" placeholder="例如 192.168.1.50:5555"></label>
     ${allGroups.length ? `<div class="field">
-      <span>该电视可见频道分组（默认全部可见，取消勾选即隐藏）</span>
+      <span>该电视可见频道分组</span>
       <div class="group-checks">
+        <label class="group-check-chip"><input type="checkbox" name="dev-all-groups" ${hasSubset ? '' : 'checked'}><span>全部频道（含未分组及新增分组）</span></label>
         ${allGroups.map(g => `<label class="group-check-chip"><input type="checkbox" name="dev-group" value="${esc(g)}" ${allowed.has(g) ? 'checked' : ''}><span>${esc(g)}</span></label>`).join('')}
       </div>
     </div>` : ''}
@@ -1334,11 +1396,19 @@ function renderDeviceDrawer() {
       <button type="submit" form="device-drawer-form" class="btn primary">保存并推送到该电视</button>
     </div>
   </div>`;
+  const all = drawer.querySelector('input[name="dev-all-groups"]');
+  if (all) {
+    const groups = drawer.querySelectorAll('input[name="dev-group"]');
+    all.addEventListener('change', () => {
+      if (all.checked) groups.forEach(box => { box.checked = true; });
+    });
+    groups.forEach(box => box.addEventListener('change', () => { all.checked = false; }));
+  }
 }
 
 function openAdbBootstrapModal() {
   const apk = hostedApk?.apk;
-  modal.innerHTML = `<div class="modal-head">
+  setModalHTML(`<div class="modal-head">
     <h2 id="modal-title">ADB 首次装机工具</h2>
     <button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button>
   </div>
@@ -1353,7 +1423,7 @@ function openAdbBootstrapModal() {
     <button type="button" class="btn soft" id="adb-boot-test">测试连接</button>
     ${apk ? `<button type="button" class="btn primary" id="adb-boot-hosted">推装托管 APK v${esc(apk.version)}</button>` : ''}
     <label class="btn ${apk ? 'soft' : 'primary'}" style="cursor:pointer;">选择本地 APK 推装<input type="file" id="adb-boot-file" accept=".apk,application/vnd.android.package-archive" hidden></label>
-  </div>`;
+  </div>`);
   const addrEl = modal.querySelector('#adb-boot-addr');
   const stEl = modal.querySelector('#adb-boot-status');
   const setSt = (msg, isErr = false) => { stEl.style.color = isErr ? 'var(--danger)' : 'var(--ok)'; stEl.textContent = msg; };
@@ -1411,14 +1481,19 @@ function openChannelDrawer(ch) {
     draft.lines[0].label = '高清';
   }
   renderDrawer();
+  drawerOpener = document.activeElement;
+  drawer.inert = false;
   drawerBackdrop.hidden = false;
   drawer.setAttribute('aria-hidden', 'false');
-  requestAnimationFrame(() => drawer.classList.add('open'));
+  requestAnimationFrame(() => { if (!drawer.inert) { drawer.classList.add('open'); drawer.querySelector('input:not([type=hidden])')?.focus({ preventScroll: true }); } });
 }
 
+let drawerOpener;
 function closeDrawer() {
   closeAllSelects();
   drawer.classList.remove('open');
+  drawer.inert = true;
+  if (drawerOpener?.isConnected) drawerOpener.focus({ preventScroll: true });
   drawer.setAttribute('aria-hidden', 'true');
   setTimeout(() => {
     if (!drawer.classList.contains('open')) {
@@ -1602,26 +1677,30 @@ function syncDraftFromDrawer() {
 
 function openConfirm({ title, desc, okText = '确认', danger = false }) {
   return new Promise(resolve => {
-    modal.innerHTML = `<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button type="button" class="btn icon-only soft" data-modal-res="0">${ico('x', 15)}</button></div>
+    setModalHTML(`<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button type="button" class="btn icon-only soft" data-modal-res="0">${ico('x', 15)}</button></div>
       <div class="modal-body"><p style="margin:0;color:var(--text-2);">${esc(desc)}</p></div>
       <div class="modal-foot">
         <button type="button" class="btn soft" data-modal-res="0">取消</button>
         <button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-modal-res="1">${esc(okText)}</button>
-      </div>`;
+      </div>`);
+    let accepted = false;
     const onClick = e => {
       const b = e.target.closest('[data-modal-res]');
       if (!b) return;
-      modal.removeEventListener('click', onClick);
+      accepted = b.dataset.modalRes === '1';
       modal.close();
-      resolve(b.dataset.modalRes === '1');
     };
     modal.addEventListener('click', onClick);
+    modal.addEventListener('close', () => {
+      modal.removeEventListener('click', onClick);
+      resolve(accepted);
+    }, { once: true });
     modal.showModal();
   });
 }
 
 function openLogoUrlModal(ch) {
-  modal.innerHTML = `<div class="modal-head"><h2 id="modal-title">设置「${esc(ch.name)}」台标链接</h2><button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button></div>
+  setModalHTML(`<div class="modal-head"><h2 id="modal-title">设置「${esc(ch.name)}」台标链接</h2><button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button></div>
     <form id="logo-url-form" class="modal-body">
       <label class="field"><span>图片 URL（留空则清除台标）</span>
         <input class="input" type="url" name="url" value="${esc(/^https?:\/\//i.test(ch.logo) ? ch.logo : '')}" placeholder="https://…/logo.png" autofocus>
@@ -1630,7 +1709,7 @@ function openLogoUrlModal(ch) {
     <div class="modal-foot">
       <button type="button" class="btn soft" data-close-modal>取消</button>
       <button type="submit" form="logo-url-form" class="btn primary">保存</button>
-    </div>`;
+    </div>`);
   modal.querySelector('#logo-url-form').addEventListener('submit', async e => {
     e.preventDefault();
     try {
@@ -1662,14 +1741,14 @@ function openBuiltinLogoModal(onPick) {
     }).join('') || '<p style="color:var(--muted);font-size:13px;">没有匹配的内置台标</p>';
   };
 
-  modal.innerHTML = `<div class="modal-head">
+  setModalHTML(`<div class="modal-head">
     <h2 id="modal-title">内置台标库（${builtinLogos.length} 个）</h2>
     <button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button>
   </div>
   <div class="modal-body">
     <input class="input" type="search" id="builtin-search" placeholder="搜索央视、卫视或频道名…" autofocus>
     <div class="builtin-grid" id="builtin-grid">${renderGrid('')}</div>
-  </div>`;
+  </div>`);
   modal.querySelector('#builtin-search').addEventListener('input', e => {
     modal.querySelector('#builtin-grid').innerHTML = renderGrid(e.target.value);
   });
@@ -1680,6 +1759,30 @@ function openBuiltinLogoModal(onPick) {
     await onPick('builtin:' + b.dataset.pickFile);
   });
   modal.showModal();
+}
+
+// Empty allowedGroups means unrestricted, including ungrouped and future channels.
+function changeChannelGroup(cfg, oldName, newName) {
+  const next = structuredClone(cfg);
+  next.groups = groupNames(next);
+  const index = next.groups.indexOf(oldName);
+  if (index < 0) throw new Error('分组已变更，请重新操作');
+  if (newName) next.groups[index] = newName;
+  else next.groups.splice(index, 1);
+  for (const channel of next.channels) {
+    if (channel.group === oldName) channel.group = newName;
+  }
+  const remaining = new Set(next.groups);
+  for (const device of next.tvDevices || []) {
+    if (!device.allowedGroups?.includes(oldName)) continue;
+    const groups = device.allowedGroups.map(g => g === oldName ? newName : g).filter(Boolean);
+    if (!groups.some(g => remaining.has(g))) {
+      throw new Error(`「${device.name || device.clientId || '电视设备'}」仅能查看此分组，请先为它选择其他分组`);
+    }
+    device.allowedGroups = [...new Set(groups)];
+  }
+  sortChannelsByGroup(next);
+  return next;
 }
 
 function openGroupsModal() {
@@ -1694,7 +1797,11 @@ function openGroupsModal() {
     const [moved] = next.groups.splice(fromIdx, 1);
     next.groups.splice(toIdx, 0, moved);
     sortChannelsByGroup(next);
-    await saveState(next, '已调整分组顺序');
+    try {
+      await saveState(next, '已调整分组顺序');
+    } catch (err) {
+      return notice(err.message, true);
+    }
     render();
     paint();
   };
@@ -1702,7 +1809,7 @@ function openGroupsModal() {
   const paint = () => {
     const groups = groupNames(state);
     const totalCount = groups.length;
-    modal.innerHTML = `<div class="modal-head">
+    setModalHTML(`<div class="modal-head">
       <div style="display:flex;align-items:center;gap:8px;">
         <h2 id="modal-title">管理频道分组</h2>
         <span class="pill">${totalCount} 个</span>
@@ -1751,7 +1858,7 @@ function openGroupsModal() {
         }).join('')}
       </div>` : '<div class="ov-live-empty" style="padding:24px 16px;">暂无自定义分组，在上方输入名称即可创建</div>'}
       <div class="grp-mgr-hint">拖动左侧把手或点击上下箭头调整顺序，电视端频道分类将按此顺序显示</div>
-    </div>`;
+    </div>`);
 
     modal.querySelector('#new-group-form').addEventListener('submit', async e => {
       e.preventDefault();
@@ -1761,7 +1868,11 @@ function openGroupsModal() {
       next.groups = groupNames(next);
       if (next.groups.includes(name)) return notice('该分组已存在', true);
       next.groups.push(name);
-      await saveState(next, `已新增分组「${name}」`);
+      try {
+        await saveState(next, `已新增分组「${name}」`);
+      } catch (err) {
+        return notice(err.message, true);
+      }
       renamingIdx = -1;
       confirmDelIdx = -1;
       render();
@@ -1779,20 +1890,19 @@ function openGroupsModal() {
         e.preventDefault();
         const idx = Number(renameForm.dataset.renameForm);
         const val = inp.value.trim();
-        const next = structuredClone(state);
-        next.groups = groupNames(next);
-        const g = next.groups[idx];
+        const g = groups[idx];
         if (!val || val === '未分组' || /[,/]/.test(val)) return notice('分组名无效', true);
-        if (val !== g && next.groups.includes(val)) return notice('该分组已存在', true);
+        if (val !== g && groups.includes(val)) return notice('该分组已存在', true);
         if (val !== g) {
-          next.groups[idx] = val;
-          for (const c of next.channels) if (c.group === g) c.group = val;
+          try {
+            await saveState(changeChannelGroup(state, g, val), `已重命名为「${val}」`);
+          } catch (err) {
+            return notice(err.message, true);
+          }
           if (groupFilter === ':' + g) {
             groupFilter = ':' + val;
             try { sessionStorage.setItem('tvlab-group', groupFilter); } catch {}
           }
-          sortChannelsByGroup(next);
-          await saveState(next, `已重命名为「${val}」`);
           render();
         }
         renamingIdx = -1;
@@ -1834,17 +1944,16 @@ function openGroupsModal() {
         if (act === 'up' && idx > 0) return commitOrder(idx, idx - 1);
         if (act === 'down' && idx < groups.length - 1) return commitOrder(idx, idx + 1);
         if (act === 'confirm-del') {
-          const next = structuredClone(state);
-          next.groups = groupNames(next);
-          const g = next.groups[idx];
-          next.groups.splice(idx, 1);
-          for (const c of next.channels) if (c.group === g) c.group = '';
+          const g = groups[idx];
+          try {
+            await saveState(changeChannelGroup(state, g, ''), `已删除分组「${g}」`);
+          } catch (err) {
+            return notice(err.message, true);
+          }
           if (groupFilter === ':' + g) {
             groupFilter = '';
             try { sessionStorage.setItem('tvlab-group', ''); } catch {}
           }
-          sortChannelsByGroup(next);
-          await saveState(next, `已删除分组「${g}」`);
           confirmDelIdx = -1;
           render();
           paint();
@@ -1886,7 +1995,7 @@ function openGroupsModal() {
 
 function openImportModal() {
   let parsed = null;
-  modal.innerHTML = `<div class="modal-head">
+  setModalHTML(`<div class="modal-head">
     <h2 id="modal-title">批量导入 M3U / TXT</h2>
     <button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button>
   </div>
@@ -1908,7 +2017,7 @@ function openImportModal() {
   <div class="modal-foot">
     <button type="button" class="btn soft" data-close-modal>取消</button>
     <button type="button" class="btn primary" id="btn-confirm-import" disabled>确认导入</button>
-  </div>`;
+  </div>`);
 
   const textEl = modal.querySelector('#import-text');
   const previewEl = modal.querySelector('#import-preview');
@@ -1973,7 +2082,7 @@ function openImportModal() {
 }
 
 function openAutoMatchModal() {
-  modal.innerHTML = `<div class="modal-head">
+  setModalHTML(`<div class="modal-head">
     <h2 id="modal-title">一键智能匹配</h2>
     <button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button>
   </div>
@@ -1985,7 +2094,7 @@ function openAutoMatchModal() {
   <div class="modal-foot">
     <button type="button" class="btn soft" data-close-modal>取消</button>
     <button type="button" class="btn primary" id="btn-run-am">开始匹配</button>
-  </div>`;
+  </div>`);
 
   modal.querySelector('#btn-run-am').addEventListener('click', async e => {
     e.target.disabled = true;
@@ -2042,11 +2151,11 @@ function scrollCurrentProgram(root) {
 }
 
 async function openProgramsModal(ch) {
-  modal.innerHTML = `<div class="modal-head">
+  setModalHTML(`<div class="modal-head">
     <h2 id="modal-title">${esc(ch.name)} · 今日节目单</h2>
     <button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button>
   </div>
-  <div class="modal-body" id="prog-body"><p style="margin:0;color:var(--muted);">读取中…</p></div>`;
+  <div class="modal-body" id="prog-body"><p style="margin:0;color:var(--muted);">读取中…</p></div>`);
   modal.showModal();
   try {
     const res = await api(`/api/epg/programs?source=${encodeURIComponent(ch.epgSourceId)}&channel=${encodeURIComponent(ch.epgId)}`);
@@ -2060,7 +2169,7 @@ async function openProgramsModal(ch) {
 
 function openBulkMoveModal() {
   const groups = groupNames(state);
-  modal.innerHTML = `<div class="modal-head">
+  setModalHTML(`<div class="modal-head">
     <h2 id="modal-title">迁移 ${selectedChannels.size} 个频道</h2>
     <button type="button" class="btn icon-only soft" data-close-modal>${ico('x', 15)}</button>
   </div>
@@ -2080,12 +2189,13 @@ function openBulkMoveModal() {
   <div class="modal-foot">
     <button type="button" class="btn soft" data-close-modal>取消</button>
     <button type="button" class="btn primary" id="btn-do-move">确认迁移</button>
-  </div>`;
+  </div>`);
   modal.querySelector('#btn-do-move').addEventListener('click', async e => {
     e.target.disabled = true;
     try {
       const dest = modal.querySelector('#bulk-dest').value;
       const next = structuredClone(state);
+      next.groups = groupNames(next);
       let moved = 0;
       for (const c of next.channels) {
         if (selectedChannels.has(c.id) && c.group !== dest) { c.group = dest; moved++; }
@@ -2131,8 +2241,9 @@ drawer.addEventListener('click', async e => {
     const ok = await openConfirm({ title: `删除「${draft.name}」`, desc: '将同时移除该频道下的所有组播线路，操作不可撤销。', okText: '确认删除', danger: true });
     if (!ok) return;
     const next = structuredClone(state);
+    next.groups = groupNames(next);
     next.channels = next.channels.filter(c => c.id !== draft.id);
-    await saveState(next, '已删除频道');
+    try { await saveState(next, '已删除频道'); } catch (err) { notice(err.message, true); return; }
     closeDrawer();
     render();
   }
@@ -2171,7 +2282,7 @@ drawer.addEventListener('submit', async e => {
         notice('至少保留 1 个可见频道分组', true);
         return;
       }
-      const allowedGroups = checked.length === allGroups.length ? [] : checked;
+      const allowedGroups = form.elements['dev-all-groups']?.checked ? [] : checked;
       const dev = {
         id: deviceDraft.id || newId(),
         name: form.elements['dev-name'].value.trim(),
@@ -2192,6 +2303,7 @@ drawer.addEventListener('submit', async e => {
       };
       const next = structuredClone(state);
       next.tvDevices = next.tvDevices || [];
+      if (dev.clientId && next.tvDevices.some(d => d.clientId === dev.clientId && d.id !== dev.id)) return notice('该客户端已绑定，请编辑原设备', true);
       if (deviceDraft.id) next.tvDevices = next.tvDevices.map(d => d.id === deviceDraft.id ? dev : d);
       else next.tvDevices.push(dev);
       await saveState(next, '已保存设备配置并推送更新');
@@ -2218,28 +2330,53 @@ drawer.addEventListener('submit', async e => {
 modal.addEventListener('click', e => {
   if (e.target.closest('[data-close-modal]')) modal.close();
 });
-modal.addEventListener('close', () => closeAllSelects());
+modal.addEventListener('close', () => { closeAllSelects(); if (modal.contains(toast)) document.body.appendChild(toast); });
 
 document.addEventListener('click', async e => {
   const navBtn = e.target.closest('[data-page]');
   if (navBtn && state) {
-    setPageHash(navBtn.dataset.page);
+    const seq = ++navSeq;
+    const targetPage = navBtn.dataset.page;
+    setPageHash(targetPage);
     selectMode = false;
     selectedChannels.clear();
     editingSource = null;
     editingTv = null;
-    if (page === 'settings' || page === 'overview' || page === 'channels') epgSources = await api('/api/epg').catch(() => epgSources);
-    if (page === 'overview' || page === 'devices') {
-      previewData = await api('/api/playlist/preview').catch(() => previewData);
-      liveClients = (await api('/api/clients').catch(() => ({ clients: liveClients }))).clients || [];
-      hostedApk = await api('/api/apk').catch(() => hostedApk);
-    }
-    if (page === 'devices') {
-      pairingInfo = await api('/api/pairing').catch(() => pairingInfo);
-    }
     render();
-    if (page === 'overview') {
-      ensureGatewayStatus(false).then(() => { if (page === 'overview') render(); });
+    if (targetPage === 'settings' || targetPage === 'overview' || targetPage === 'channels') {
+      const nextEpg = await api('/api/epg').catch(() => epgSources);
+      if (seq !== navSeq) return;
+      epgSources = nextEpg;
+    }
+    if (targetPage === 'overview') {
+      const [prev, clientsInfo, apkInfo] = await Promise.all([
+        api('/api/playlist/preview').catch(() => previewData),
+        api('/api/clients').catch(() => ({ clients: liveClients })),
+        api('/api/apk').catch(() => hostedApk)
+      ]);
+      if (seq !== navSeq) return;
+      previewData = prev;
+      liveClients = clientsInfo.clients || [];
+      hostedApk = apkInfo;
+    }
+    if (targetPage === 'devices') {
+      const [prev, apkInfo] = await Promise.all([
+        api('/api/playlist/preview').catch(() => previewData),
+        api('/api/apk').catch(() => hostedApk)
+      ]);
+      if (seq !== navSeq) return;
+      previewData = prev;
+      hostedApk = apkInfo;
+      await refreshDeviceState().catch(err => { if (seq === navSeq) notice(err.message, true); });
+      if (seq !== navSeq) return;
+    }
+    if (seq === navSeq && page === targetPage && !isEditingInMain() && !modal.open && drawerBackdrop.hidden) {
+      render();
+    }
+    if (targetPage === 'overview') {
+      ensureGatewayStatus(false).then(() => {
+        if (seq === navSeq && page === 'overview' && !modal.open && drawerBackdrop.hidden) render();
+      });
     }
     return;
   }
@@ -2258,22 +2395,33 @@ document.addEventListener('click', async e => {
         try { localStorage.setItem('tvlab-view', value); } catch {}
         render();
       } else if (action === 'refresh-overview') {
+        const seq = navSeq;
+        const previous = version;
         btn.disabled = true;
         try {
-          const [epg, clientsInfo, apkInfo, prev] = await Promise.all([
+          const [snap, epg, clientsInfo, apkInfo, prev] = await Promise.all([
+            api('/api/state').catch(() => null),
             api('/api/epg').catch(() => epgSources),
             api('/api/clients').catch(() => ({ clients: liveClients })),
             api('/api/apk').catch(() => hostedApk),
             api('/api/playlist/preview').catch(() => previewData)
           ]);
+          if (seq !== navSeq) return;
+          if (snap && previous === version && page === 'overview' && !modal.open && drawerBackdrop.hidden) {
+            state = snap.state;
+            version = snap.version;
+            if (snap.runtime) runtime = snap.runtime;
+          }
           epgSources = epg;
           liveClients = clientsInfo.clients || [];
           hostedApk = apkInfo;
           previewData = prev;
           await ensureGatewayStatus(true);
-          render();
-          notice('运行状态已刷新');
-        } finally { btn.disabled = false; }
+          if (seq === navSeq && page === 'overview' && !modal.open && drawerBackdrop.hidden) {
+            render();
+            notice('运行状态已刷新');
+          }
+        } finally { if (btn.isConnected) btn.disabled = false; }
       } else if (action === 'set-settings-tab') {
         settingsTab = value;
         try { sessionStorage.setItem('tvlab-settings-tab', value); } catch {}
@@ -2303,15 +2451,16 @@ document.addEventListener('click', async e => {
           notice(`已从仓库拉取 APK v${hostedApk.apk?.version || ''}`);
         } finally {
           pullingRepoApk = false;
-          render();
+          if (page === 'devices' && !modal.open && drawerBackdrop.hidden) render();
         }
       } else if (action === 'reload-clients') {
-        liveClients = (await api('/api/clients')).clients || [];
-        render();
-        notice('已刷新设备状态');
+        if ((await refreshDeviceState()) !== null) {
+          render();
+          notice('已刷新设备状态');
+        }
       } else if (action === 'bind-client') {
         const c = liveClients.find(x => x.clientId === id);
-        if (!c) return;
+        if (!c || state.tvDevices?.some(d => d.clientId === id)) return;
         const next = structuredClone(state);
         next.tvDevices = next.tvDevices || [];
         next.tvDevices.push({
@@ -2342,7 +2491,7 @@ document.addEventListener('click', async e => {
           notice(`体检完成：${okCnt}/${total} 正常`, okCnt < total);
         } finally {
           probingChannels = false;
-          render();
+          if (page === 'channels' && !isEditingInMain() && !modal.open && drawerBackdrop.hidden) render();
         }
       } else if (action === 'delete-apk') {
         const ok = await openConfirm({ title: '移除托管 APK', desc: '移除后电视端将无法从内网 OTA 拉取安装包，确定继续？', okText: '确认移除', danger: true });
@@ -2406,7 +2555,7 @@ document.addEventListener('click', async e => {
           notice(`台标仓库同步完成：共 ${res.result.total} 个，下载 ${res.result.downloaded} 个${failCnt ? `，失败 ${failCnt} 个` : ''}`, failCnt > 0);
         } finally {
           syncingLogoRepo = false;
-          render();
+          if (page === 'settings' && !isEditingInMain() && !modal.open && drawerBackdrop.hidden) render();
         }
       } else if (action === 'reset-logo-repo') {
         const res = await api('/api/logos/reset-repo', { method: 'POST' });
@@ -2441,6 +2590,7 @@ document.addEventListener('click', async e => {
         const ok = await openConfirm({ title: `批量删除 ${selectedChannels.size} 个频道`, desc: '删除后无法恢复，确定继续？', okText: '确认删除', danger: true });
         if (!ok) return;
         const next = structuredClone(state);
+        next.groups = groupNames(next);
         next.channels = next.channels.filter(c => !selectedChannels.has(c.id));
         await saveState(next, `已删除 ${selectedChannels.size} 个频道`);
         selectedChannels.clear();
@@ -2651,7 +2801,11 @@ document.addEventListener('click', async e => {
   }
 });
 
+main.addEventListener('compositionend', e => {
+  if (e.target.matches('[name="channel-search"],[name="logo-catalog-search"]')) e.target.dispatchEvent(new Event('input', { bubbles: true }));
+});
 main.addEventListener('input', e => {
+  if (e.isComposing) return;
   if (e.target.name === 'channel-search') {
     channelQuery = e.target.value;
     const pos = e.target.selectionStart;
@@ -2688,16 +2842,18 @@ main.addEventListener('change', async e => {
       notice(err.message, true);
     } finally {
       uploadingApk = false;
-      render();
+      if (page === 'devices' && !modal.open && drawerBackdrop.hidden) render();
     }
   } else if (e.target.id === 'restore-config-file') {
     const file = e.target.files[0];
     if (!file) return;
     try {
       const parsed = JSON.parse(await file.text());
+      const recovered = restoreDeviceGroups(parsed);
       const ok = await openConfirm({
         title: '从备份恢复配置',
-        desc: `将使用备份中的 ${parsed.channels?.length || 0} 个频道覆盖当前设置。`,
+        desc: `将使用备份中的 ${parsed.channels.length} 个频道覆盖当前设置。` +
+          (recovered ? `为保留电视可见范围，将补回 ${recovered} 个空分组，请在恢复后检查设备配置。` : ''),
         okText: '确认恢复',
         danger: true
       });
@@ -2784,6 +2940,7 @@ main.addEventListener('drop', async e => {
   e.preventDefault();
   const targetId = row.dataset.chId;
   const next = structuredClone(state);
+  next.groups = groupNames(next);
   const fromIdx = next.channels.findIndex(c => c.id === dragSourceId);
   const toIdx = next.channels.findIndex(c => c.id === targetId);
   if (fromIdx < 0 || toIdx < 0) return;
@@ -2800,9 +2957,15 @@ window.addEventListener('hashchange', () => {
   if (!state) return;
   const next = readHashPage();
   if (next !== page) {
+    navSeq++;
     page = next;
     render();
-    if (page === 'overview') ensureGatewayStatus(false).then(() => { if (page === 'overview') render(); });
+    if (page === 'overview') {
+      const seq = navSeq;
+      ensureGatewayStatus(false).then(() => {
+        if (seq === navSeq && page === 'overview' && !modal.open && drawerBackdrop.hidden) render();
+      });
+    }
   }
 });
 

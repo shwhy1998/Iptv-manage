@@ -176,7 +176,8 @@ final class TvLabClient {
                     }
                 }
             }
-            if (pl.channels.isEmpty()) {
+            // An explicit empty array revokes the previous catalogue. Malformed replies do not.
+            if (channels == null || (channels.length() > 0 && pl.channels.isEmpty())) {
                 throw new IOException("服务端暂未配置可播频道");
             }
 

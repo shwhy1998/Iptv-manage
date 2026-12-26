@@ -135,7 +135,34 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("配置 JSON 解析失败: %w", err)
 	}
 	cfg.Normalize()
+	// Older versions could rename or delete a group without updating devices.
+	// Keep those restrictions editable as empty groups instead of granting all.
+	for _, group := range cfg.missingDeviceGroups() {
+		if strings.TrimSpace(group) != "" {
+			cfg.Groups = append(cfg.Groups, group)
+		}
+	}
 	return cfg, nil
+}
+
+func (c *Config) missingDeviceGroups() []string {
+	known := make(map[string]bool, len(c.Groups))
+	for _, group := range c.Groups {
+		known[group] = true
+	}
+	for _, ch := range c.Channels {
+		known[ch.Group] = true
+	}
+	var missing []string
+	for _, device := range c.TvDevices {
+		for _, group := range device.AllowedGroups {
+			if !known[group] {
+				missing = append(missing, group)
+				known[group] = true
+			}
+		}
+	}
+	return missing
 }
 
 func normEnum(val string, allowed []string, fallback string) string {
@@ -266,6 +293,9 @@ func (c *Config) FCCFor(line Line) (string, string) {
 func (c *Config) Validate() error {
 	c.Normalize()
 
+	if missing := c.missingDeviceGroups(); len(missing) > 0 {
+		return fmt.Errorf("电视设备仍引用不存在的分组「%s」，请先调整可见分组", missing[0])
+	}
 	if c.Gateway.BaseURL != "" && !HTTPURL(c.Gateway.BaseURL) {
 		return errors.New("转发网关地址需为有效的 HTTP(S) 地址，例如 http://192.168.1.1:5140")
 	}

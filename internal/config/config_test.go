@@ -91,3 +91,41 @@ func TestAtomicSaveAndLoad(t *testing.T) {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
 }
+
+func TestDeviceGroupReferences(t *testing.T) {
+	cfg := Default()
+	cfg.Groups = []string{"空组"}
+	cfg.Channels = []Channel{{ID: "1", Name: "新闻", Group: "频道隐式分组",
+		Lines: []Line{{Protocol: "https", Target: "https://example.org/live"}}}}
+	cfg.TvDevices = []TvDevice{
+		{Name: "全部"},
+		{Name: "限定", AllowedGroups: []string{"空组", "频道隐式分组"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Groups = nil
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected stale group reference to block replacement")
+	}
+	cfg.TvDevices[1].AllowedGroups = []string{"旧分组"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("missing last group must not grant all channels")
+	}
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Groups) != 1 || loaded.Groups[0] != "旧分组" ||
+		len(loaded.TvDevices[1].AllowedGroups) != 1 || loaded.TvDevices[1].AllowedGroups[0] != "旧分组" ||
+		len(loaded.TvDevices[0].AllowedGroups) != 0 {
+		t.Fatal("legacy read must retain device filters without granting unrelated channels")
+	}
+	if err := loaded.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

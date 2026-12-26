@@ -70,6 +70,78 @@ public class TvLabFusionTest {
     }
 
     @Test
+    public void sameUrlBindsFreshBackupWithoutRetune() {
+        Playlist.Channel old = new Playlist.Channel();
+        old.lines.add(new Playlist.Line("primary", ""));
+        old.lines.add(new Playlist.Line("removed", ""));
+        PlayerController.PlaybackTarget target = new PlayerController.PlaybackTarget();
+        target.channel = old;
+        target.line = old.lines.get(0);
+        Playlist.Channel fresh = new Playlist.Channel();
+        fresh.lines.add(new Playlist.Line("primary", ""));
+        fresh.lines.add(new Playlist.Line("new", ""));
+        assertFalse(target.rebind(fresh, fresh.lines.get(1)));
+        assertTrue(target.rebind(fresh, fresh.lines.get(0)));
+        assertSame(fresh, target.channel);
+        assertSame(fresh.lines.get(0), target.line);
+        assertTrue(target.switchToBackup());
+        assertSame(fresh.lines.get(1), target.line);
+        assertFalse(target.switchToBackup());
+    }
+
+    @Test
+    public void heartbeatRetriesUntilRevisionActuallyApplied() {
+        ServerSync sync = new ServerSync();
+        int first = sync.begin(true);
+        sync.applied(first, "A");
+        sync.finish(first);
+        assertTrue(sync.needsChannels("B"));
+        int failed = sync.begin(true);
+        assertFalse(sync.needsChannels("B"));
+        sync.finish(failed);
+        assertTrue(sync.needsChannels("B"));
+        int retry = sync.begin(true);
+        sync.applied(retry, "B");
+        sync.finish(retry);
+        assertFalse(sync.needsChannels("B"));
+    }
+
+    @Test
+    public void guideWaitsForChannelsAndStaleResponsesCannotOverwriteRevision() {
+        ServerSync sync = new ServerSync();
+        int stale = sync.begin(true);
+        int latest = sync.begin(true);
+        assertEquals(0, sync.begin(false));
+        assertEquals(0, sync.begin(false));
+        assertFalse(sync.current(stale));
+        assertTrue(sync.current(latest));
+        sync.applied(latest, "new");
+        sync.applied(stale, "old");
+        assertFalse(sync.finish(stale));
+        assertTrue(sync.loading());
+        assertTrue(sync.finish(latest));
+        assertFalse(sync.needsChannels("new"));
+        int guide = sync.begin(false);
+        assertNotEquals(0, guide);
+        assertFalse(sync.finish(guide));
+        sync.reset();
+        assertFalse(sync.current(guide));
+        assertTrue(sync.needsChannels("new"));
+    }
+
+    @Test
+    public void emptyCatalogueIsDistinctFromMalformedReply() throws Exception {
+        String base = "http://localhost";
+        TvLabClient.BootstrapResult empty = TvLabClient.parseBootstrap(
+                "{\"revision\":\"empty\",\"channels\":[]}", base);
+        assertTrue(empty.playlist.channels.isEmpty());
+        assertEquals("empty", empty.revision);
+        for (String bad : new String[]{"{}", "{\"channels\":[{}]}", "{\"channels\":null}"}) {
+            assertThrows(java.io.IOException.class, () -> TvLabClient.parseBootstrap(bad, base));
+        }
+    }
+
+    @Test
     public void comparesSemanticVersionsAndNormalizesServerUrls() {
         assertTrue(OtaUpdater.isNewerVersion("1.0.1", "1.0.0"));
         assertTrue(OtaUpdater.isNewerVersion("v1.2.0", "1.0.9"));
